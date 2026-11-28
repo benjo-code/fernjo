@@ -69,13 +69,6 @@
         mremotengPassword === mremotengRepeat),
   );
   const folders = $derived(mremotengOpen ? folderPaths(tree.children) : []);
-  // A chosen folder that is gone from the tree: back to "All connections" at once, so the select
-  // shows what will be sent. Never while submitting: that would widen the export unseen.
-  $effect(() => {
-    if (mremotengOpen && mremotengFolder && !folders.some((f) => f.id === mremotengFolder)) {
-      mremotengFolder = "";
-    }
-  });
   const fieldError = (code: string) =>
     step === "error" && store.error?.code === code ? store.error.message : null;
 

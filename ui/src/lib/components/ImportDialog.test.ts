@@ -590,64 +590,6 @@ describe("ImportDialog", () => {
     expect(calls.exportMremoteng).toEqual([["b", null]]);
   });
 
-  const choose = async (id: string) => {
-    scope().value = id;
-    scope().dispatchEvent(new Event("change", { bubbles: true }));
-    await settle();
-  };
-  /** The option the select shows; undefined when it shows a blank choice. */
-  const shownScope = () => scope().selectedOptions[0]?.textContent;
-  const twoFolders = () => [folder("Keep", [], { id: "keep" }), folder("Gone", [], { id: "gone" })];
-
-  // the select must say what will be sent, so the choice is reset when the folder goes and
-  // never swapped while submitting
-  test("a_chosen_folder_that_disappears_shows_all_connections_before_saving", async () => {
-    const { calls, tree } = await setup({ exportMremoteng: async () => written() }, twoFolders());
-    await click("Export for mRemoteNG…");
-    await choose("gone");
-    expect(shownScope()).toBe("Gone");
-    tree.applySnapshot({ children: [folder("Keep", [], { id: "keep" })], notices: [] });
-    await settle();
-    expect(shownScope()).toBe("All connections");
-    expect(scope().value).toBe("");
-    expect(calls.exportMremoteng).toHaveLength(0);
-    await click("Save file…");
-    expect(calls.exportMremoteng).toEqual([[null, null]]);
-  });
-
-  test("a_folder_that_disappears_while_the_form_is_closed_is_not_kept", async () => {
-    const { calls, tree } = await setup({ exportMremoteng: async () => written() }, twoFolders());
-    await click("Export for mRemoteNG…");
-    await choose("gone");
-    await click("Export for mRemoteNG…");
-    tree.applySnapshot({ children: [folder("Keep", [], { id: "keep" })], notices: [] });
-    await settle();
-    await click("Export for mRemoteNG…");
-    expect(shownScope()).toBe("All connections");
-    await click("Save file…");
-    expect(calls.exportMremoteng).toEqual([[null, null]]);
-  });
-
-  test("a_chosen_folder_that_is_still_there_stays_chosen", async () => {
-    const { calls, tree } = await setup({ exportMremoteng: async () => written() }, twoFolders());
-    await click("Export for mRemoteNG…");
-    await choose("gone");
-    // renamed and moved: the same folder
-    const moved = folder("Moved", [], { id: "gone" });
-    tree.applySnapshot({
-      children: [folder("Keep", [moved], { id: "keep" })],
-      notices: [],
-    });
-    await settle();
-    expect(shownScope()).toBe("Keep / Moved");
-    // so is the choice after closing and opening the form
-    await click("Export for mRemoteNG…");
-    await click("Export for mRemoteNG…");
-    expect(shownScope()).toBe("Keep / Moved");
-    await click("Save file…");
-    expect(calls.exportMremoteng).toEqual([["gone", null]]);
-  });
-
   test("passwords_need_12_matching_characters", async () => {
     const { calls } = await setup({ exportMremoteng: async () => written() });
     await click("Export for mRemoteNG…");

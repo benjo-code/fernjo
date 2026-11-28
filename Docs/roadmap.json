@@ -141,7 +141,7 @@
     {
       "date": "2026-11-28",
       "context": "M15 final review",
-      "text": "Added after the final review (`DECISIONS.md` “M15 final review: the Protected marker and the size of an export”). A third importer change: by mRemoteNG’s source, a file with a password of its own holds `ThisIsProtected` in `Protected`, which fernjo refused as a wrong key; the importer now accepts that word as well as `ThisIsNotProtected`, and the export writes it under a master password. Neither is tried with a real mRemoteNG; the owner check gains an import of a file saved there. The export also counts the least each node takes in the file, so a tree that cannot fit in 32 MiB is now refused before the save dialog (this replaces the last sentence of the entry above, except for a file that is only just too large or too large through escaping or encryption). The export dialog falls back to “All connections” when the chosen folder disappears."
+      "text": "Added after the final review (`DECISIONS.md` “M15 final review: the Protected marker and the size of an export”). A third importer change: by mRemoteNG’s source, a file with a password of its own holds `ThisIsProtected` in `Protected`, which fernjo refused as a wrong key; the importer now accepts that word as well as `ThisIsNotProtected`, and the export writes it under a master password. Neither is tried with a real mRemoteNG; the owner check gains an import of a file saved there. The export also counts the least each node takes in the file, so a tree that cannot fit in 32 MiB is now refused before the save dialog (this replaces the last sentence of the entry above, except for a file that is only just too large or too large through escaping or encryption)."
     }
   ],
   "subprojects": [
