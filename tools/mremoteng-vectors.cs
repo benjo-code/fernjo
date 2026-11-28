@@ -240,15 +240,16 @@ static int Check(string xmlPath, string expectedPath)
             failures.Add("root: Protected does not decrypt to the marker with the master password");
 
         var index = 0;
-        Walk(root, "");
+        Walk(root, "", "root");
         if (index < expected.Count)
             foreach (var missing in expected.Skip(index))
                 failures.Add($"{missing.Path}: expected node is not in the file");
 
-        void Walk(XElement parent, string above)
+        // above is built from the file's names and is only compared; parentLabel is what messages show
+        void Walk(XElement parent, string above, string parentLabel)
         {
             if (parent.Nodes().Any(n => n is XText t && !string.IsNullOrWhiteSpace(t.Value)))
-                failures.Add($"{(above.Length == 0 ? "root" : above)}: has text content");
+                failures.Add($"{parentLabel}: has text content");
             foreach (var element in parent.Elements())
             {
                 var position = index++;
@@ -295,7 +296,7 @@ static int Check(string xmlPath, string expectedPath)
                         }
                     }
                 }
-                Walk(element, path);
+                Walk(element, path, label);
             }
         }
     }
