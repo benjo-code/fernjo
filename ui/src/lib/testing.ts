@@ -260,6 +260,7 @@ export function mockApi(initial: TreeNode[] = [], impl: Partial<Api> = {}) {
     importCancel: [],
     exportConnections: [],
     exportBackup: [],
+    exportMremoteng: [],
     syncStatus: [],
     syncSetup: [],
     syncPairingCode: [],
@@ -544,6 +545,12 @@ export function mockApi(initial: TreeNode[] = [], impl: Partial<Api> = {}) {
       return impl.exportBackup
         ? impl.exportBackup(...args)
         : { fileName: "fernjo-backup.fjbk", droppedCredentials: 0 };
+    },
+    exportMremoteng: async (...args) => {
+      calls.exportMremoteng.push(args);
+      return impl.exportMremoteng
+        ? impl.exportMremoteng(...args)
+        : { fileName: "fernjo-mremoteng.xml", report: report() };
     },
     syncStatus: async () => {
       calls.syncStatus.push([]);

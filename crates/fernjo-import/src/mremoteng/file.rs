@@ -10,7 +10,10 @@ use std::fmt;
 use secrecy::SecretString;
 use zeroize::Zeroizing;
 
-use super::crypto::{self, CryptoError, DEFAULT_KEY, MAX_ITERATIONS, MIN_ITERATIONS};
+use super::crypto::{
+    self, CryptoError, DEFAULT_KEY, MAX_ITERATIONS, MIN_ITERATIONS, NOT_PROTECTED_MARKER,
+    PROTECTED_MARKER,
+};
 use super::scan;
 use crate::error::ImportError;
 
@@ -28,8 +31,6 @@ pub const MAX_NODES: usize = 100_000;
 pub const MAX_PBKDF2_ITERATIONS: u64 = 20_000_000;
 /// mRemoteNG's own default when `KdfIterations` is absent.
 const DEFAULT_ITERATIONS: u32 = 1000;
-/// The plaintext of the `Protected` attribute when the key is right.
-const PROTECTED_PLAINTEXT: &str = "ThisIsNotProtected";
 /// Most attributes one start tag may carry (a node of a real 2.6 file, the owner's fixture
 /// `owner-confCons.xml`, carries 114, so the cap is about 1.75 times that). `roxmltree` checks
 /// every new attribute against the earlier ones, so one tag with 100 000 attributes costs 21 s.
@@ -336,7 +337,9 @@ pub fn read(bytes: &[u8], key: Option<&SecretString>) -> Result<RawDocument, Imp
         None => (&default_key, ImportError::KeyNeeded),
     };
     match crypto::decrypt(protected, used_key, iterations) {
-        Ok(p) if p.as_str() == PROTECTED_PLAINTEXT => {}
+        // either word proves the key: which one mRemoteNG saved depends on whether the file has a
+        // password of its own
+        Ok(p) if [NOT_PROTECTED_MARKER, PROTECTED_MARKER].contains(&p.as_str()) => {}
         Ok(_) | Err(CryptoError::Authentication) => return Err(failure),
         Err(e) => return Err(malformed(e)),
     }

@@ -1,15 +1,21 @@
 //! Peak memory while reading hostile connections exports and backups (M11 review #28): a
 //! document must never be built as a `serde_json::Value` (about 98 bytes per input byte for
-//! `[{"":0},…]`) before its shape is checked. A counting global allocator measures the peak of
-//! bytes held during each call; the tests run one at a time (`LOCK`) so they do not count each
-//! other's allocations.
+//! `[{"":0},…]`) before its shape is checked. And while planning an mRemoteNG export of a tree
+//! far larger than a file can hold (M15). A counting global allocator measures the peak of bytes
+//! held during each call; the tests run one at a time (`LOCK`) so they do not count each other's
+//! allocations.
+
+mod export_support;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Mutex, PoisonError};
 
+use export_support::*;
+use fernjo_core::{Node, Settings, Tree};
 use fernjo_import::backup;
 use fernjo_import::connections::{self, ConnectionsError};
+use fernjo_import::mremoteng::export::{self, ExportError};
 use fernjo_vault::{KdfParams, seal_with_password};
 use secrecy::SecretString;
 
@@ -175,4 +181,54 @@ fn a_backup_with_junk_is_opened_without_building_a_value() {
         check(what, sealed.len(), peak, &mut over);
     }
     assert!(over.is_empty(), "above {MAX_RATIO}x: {over:?}");
+}
+
+#[test]
+fn an_export_of_a_huge_tree_is_refused_without_planning_all_of_it() {
+    let _guard = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    // every node would get two report lines: a credential left out and a removed character
+    let many = || -> Vec<Node> { (0..200_000).map(|_| ssh("c\u{1}", cred(id()))).collect() };
+    for (what, tree) in [
+        ("flat", Tree::from_children(many())),
+        (
+            "one folder",
+            Tree::from_children(vec![folder("f", none(), many())]),
+        ),
+    ] {
+        let (planned, peak) = peak_during(|| export::plan(&tree, None, None));
+        assert_eq!(planned.unwrap_err(), ExportError::TooLarge, "{what}");
+        eprintln!("{what}: peak {peak} bytes");
+        // about 12 000 nodes fit into a file; planning all 200 000 takes several times this
+        assert!(peak < 16 * 1024 * 1024, "{what}: peak {peak} bytes");
+    }
+}
+
+#[test]
+fn an_export_keeps_only_the_report_lines_the_dialog_shows() {
+    let _guard = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let own = Settings {
+        keepalive_secs: Some(30),
+        rdp_clipboard: Some(true),
+        ..size(1234, 700)
+    };
+    // long paths and four lines per connection
+    let mut top = folder(
+        &"n".repeat(200),
+        none(),
+        (0..10_000).map(|_| ssh("c\u{1}", own.clone())).collect(),
+    );
+    for _ in 0..10 {
+        top = folder(&"n".repeat(200), none(), vec![top]);
+    }
+    let tree = Tree::from_children(vec![top]);
+    let (planned, peak) = peak_during(|| export::plan(&tree, None, None));
+    let report = planned.unwrap().report;
+    assert_eq!(report.counts.partial, 30_000);
+    assert_eq!(report.counts.problems, 10_000);
+    assert_eq!(report.partial.len(), 201);
+    assert_eq!(report.partial[200].text, "and 29800 more");
+    assert_eq!(report.problems.len(), 201);
+    assert_eq!(report.problems[200].text, "and 9800 more");
+    eprintln!("report lines: peak {peak} bytes");
+    assert!(peak < 10 * 1024 * 1024, "peak {peak} bytes");
 }

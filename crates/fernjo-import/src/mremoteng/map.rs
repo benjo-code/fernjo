@@ -5,18 +5,25 @@
 //! folders included. The "inherits now" report lines are computed while descending (the nearest
 //! folder above that sets a credential or username), which gives the same answer as
 //! `Tree::resolve_node` without searching the tree once per node (a test cross-checks both).
+//!
+//! mRemoteNG inherits domain and password independently, while fernjo's credential domain beats the
+//! domain settings when connecting. So an entry carries a domain only while every RDP connection
+//! that uses it has that same domain in effect from the settings; otherwise the settings alone say
+//! it.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::rc::Rc;
 
-use fernjo_core::{CredentialId, Node, NodeId, NodeKind, Protocol, RdpResolution, Settings};
+use fernjo_core::{
+    CredentialId, Node, NodeId, NodeKind, Protocol, RdpResolution, Settings, is_valid_domain,
+};
 use fernjo_vault::{EntryId, NewEntry, Secret};
 use secrecy::{ExposeSecret, SecretString};
 
 use super::file::{
-    MAX_DESCRIPTION_CHARS, MAX_HOST_CHARS, MAX_IDENTITY_CHARS, MAX_NAME_CHARS, RawDocument,
-    RawKind, RawNode,
+    Inherit, MAX_DESCRIPTION_CHARS, MAX_HOST_CHARS, MAX_IDENTITY_CHARS, MAX_NAME_CHARS,
+    RawDocument, RawKind, RawNode,
 };
 use crate::report::{Counts, MAX_LINE_CHARS, Report, ReportLine, cap};
 
@@ -43,12 +50,53 @@ pub struct ImportPlan {
     pub report_without_passwords: Report,
 }
 
-/// The nearest folders above a node that set a credential / a username (their names as shown in
-/// report lines, see `display`). Shared, so a long name is not cloned for every child folder.
+/// What a node inherits from the folders above it. Shared, so no string is cloned for every child
+/// folder.
 #[derive(Clone, Default)]
 struct Above {
+    /// The nearest folders that set a credential / a username / a domain (their names as shown in
+    /// report lines, see `display`).
     credential: Option<Rc<str>>,
     username: Option<Rc<str>>,
+    domain: Option<Rc<str>>,
+    domains: Domains,
+}
+
+/// The domains in effect at a node, as connecting reads them.
+#[derive(Clone, Default)]
+struct Domains {
+    /// From the domain settings.
+    setting: Option<Rc<str>>,
+    /// The entry of the credential in effect with its domain, when it has a usable one.
+    entry: Option<(CredentialId, Rc<str>)>,
+}
+
+impl Domains {
+    /// The domains at a node with the settings `own` below `self`.
+    fn with(&self, own: &Settings) -> Self {
+        let own_domain = own.domain.as_deref().map(effective_domain);
+        Self {
+            setting: match own_domain {
+                // a blank setting hides the folders' ones
+                Some(domain) => domain.map(Rc::from),
+                None => self.setting.clone(),
+            },
+            entry: match own.credential {
+                // the entry a node creates or shares has the node's own domain
+                Some(id) => own_domain
+                    .flatten()
+                    .filter(|d| is_valid_domain(d))
+                    .map(|d| (id, Rc::from(d))),
+                None => self.entry.clone(),
+            },
+        }
+    }
+}
+
+/// A domain as connecting reads it (`connect_plan.rs`): trimmed, blank is none.
+fn effective_domain(domain: &str) -> Option<&str> {
+    let domain = domain.trim();
+    (!domain.is_empty()).then_some(domain)
 }
 
 /// How a report line reads when the import runs without passwords.
@@ -81,6 +129,8 @@ struct Builder {
     entry_names: HashSet<String>,
     /// Base entry name -> the next ` (n)` suffix to try, so numbering never restarts at 2.
     next_suffix: HashMap<String, usize>,
+    /// Entries that some RDP connection uses with another domain in its settings.
+    domain_conflicts: HashSet<CredentialId>,
     counts: Counts,
     /// Nodes that reference an entry (what "import without passwords" leaves out).
     references: usize,
@@ -101,6 +151,13 @@ pub fn plan(doc: &RawDocument, today: &str, taken_names: &[String]) -> ImportPla
         .filter_map(|n| b.convert(n, &mut trail, &above))
         .collect();
 
+    // only now: an entry is shared, and any of its users can rule its domain out
+    for planned in &mut b.entries {
+        if b.domain_conflicts.contains(&planned.id) {
+            planned.entry.domain = None;
+        }
+    }
+
     let base = format!("{FOLDER_PREFIX} ({today})");
     let name = crate::naming::unique_name(&base, taken_names);
     let folder = Node {
@@ -119,10 +176,6 @@ pub fn plan(doc: &RawDocument, today: &str, taken_names: &[String]) -> ImportPla
     }
 }
 
-/// The part of `s` a report line can show: its first `MAX_LINE_CHARS` characters. A line is cut to
-/// that many anyway, so anything copied beyond it is wasted, and with an attacker-chosen name
-/// times the number of nodes it adds up to minutes. Names pass through here wherever they are
-/// put into a trail or a message; the cut text reads the same as before in the line.
 /// mRemoteNG `Resolution` to a setting: the window and full screen modes follow the tab, `ResWxH`
 /// is a fixed size (when it is one the core accepts); anything else (`SmartSize`, ...) has no
 /// equivalent.
@@ -149,7 +202,27 @@ fn map_colors(text: &str) -> Option<u8> {
     }
 }
 
-fn display(s: &str) -> &str {
+fn is_rdp(raw: &RawNode) -> bool {
+    matches!(raw.kind, RawKind::Connection)
+        && !raw.clipped.protocol
+        && raw.protocol.trim().eq_ignore_ascii_case("RDP")
+}
+
+/// Whether some RDP connection below the folder `raw` takes the folder's value of the setting
+/// whose inherit flag `field` reads: a direct child, or one reached through folders that inherit
+/// it as well. Recursion is bounded by the reader's nesting limit.
+fn inherited_below(raw: &RawNode, field: fn(&Inherit) -> bool) -> bool {
+    raw.children.iter().any(|c| {
+        field(&c.inherit)
+            && (is_rdp(c) || (matches!(c.kind, RawKind::Container) && inherited_below(c, field)))
+    })
+}
+
+/// The part of `s` a report line can show: its first `MAX_LINE_CHARS` characters. A line is cut to
+/// that many anyway, so anything copied beyond it is wasted, and with an attacker-chosen name
+/// times the number of nodes it adds up to minutes. Names pass through here wherever they are
+/// put into a trail or a message; the cut text reads the same as before in the line.
+pub(super) fn display(s: &str) -> &str {
     match s.char_indices().nth(MAX_LINE_CHARS) {
         None => s,
         Some((end, _)) => &s[..end],
@@ -158,7 +231,7 @@ fn display(s: &str) -> &str {
 
 /// The report path of the node at the end of `trail` (its components come from `display`). Built
 /// only when a line needs it, and not further than the line can show.
-fn path(trail: &[&str]) -> String {
+pub(super) fn path<S: AsRef<str>>(trail: &[S]) -> String {
     // bytes >= characters, so this many bytes always hold more characters than the line shows
     const ENOUGH_BYTES: usize = 4 * (MAX_LINE_CHARS + 1);
     let mut out = String::new();
@@ -166,7 +239,7 @@ fn path(trail: &[&str]) -> String {
         if i > 0 {
             out.push_str(" / ");
         }
-        out.push_str(part);
+        out.push_str(part.as_ref());
         if out.len() >= ENOUGH_BYTES {
             break;
         }
@@ -319,8 +392,36 @@ impl Builder {
         }
         self.clipped_lines(raw, trail);
         let (mut settings, credential_set, username_set) = self.settings(raw, name, trail, above);
-        if protocol == Some(Protocol::Rdp) {
-            self.rdp_display(raw, trail, &mut settings);
+        // SSH ignores the domain, so only folders and RDP connections are affected by taking one.
+        if protocol != Some(Protocol::Ssh)
+            && !raw.inherit.domain
+            && raw.domain.is_empty()
+            && let Some(folder) = &above.domain
+        {
+            self.partly(
+                trail,
+                format!(
+                    "has no domain of its own in mRemoteNG; it now uses the domain of folder \"{folder}\""
+                ),
+            );
+        }
+        // A folder's display values matter only when an RDP connection below inherits them; real
+        // mRemoteNG files carry some value on every folder.
+        let (read_resolution, read_colors) = match protocol {
+            Some(Protocol::Rdp) => (true, true),
+            Some(Protocol::Ssh) => (false, false),
+            None => (
+                inherited_below(raw, |i| i.resolution),
+                inherited_below(raw, |i| i.colors),
+            ),
+        };
+        self.rdp_display(raw, trail, &mut settings, read_resolution, read_colors);
+        let domains = above.domains.with(&settings);
+        if protocol == Some(Protocol::Rdp)
+            && let Some((entry, domain)) = &domains.entry
+            && domains.setting.as_ref() != Some(domain)
+        {
+            self.domain_conflicts.insert(*entry);
         }
 
         let kind = match protocol {
@@ -362,6 +463,12 @@ impl Builder {
                     } else {
                         above.username.clone()
                     },
+                    domain: if settings.domain.is_some() {
+                        Some(Rc::from(display(name)))
+                    } else {
+                        above.domain.clone()
+                    },
+                    domains,
                 };
                 let children = raw
                     .children
@@ -402,12 +509,19 @@ impl Builder {
         }
     }
 
-    /// Resolution and colour depth of an RDP connection, unless they are inherited. A value that has
-    /// no equivalent here is left unset and listed as partly mapped; an empty one (an old file) is
-    /// simply unset.
-    fn rdp_display(&mut self, raw: &RawNode, trail: &[&str], s: &mut Settings) {
+    /// Resolution and colour depth of a node, each only when asked for and not inherited. A value
+    /// that has no equivalent here is left unset and listed as partly mapped; an empty one (an old
+    /// file) is simply unset.
+    fn rdp_display(
+        &mut self,
+        raw: &RawNode,
+        trail: &[&str],
+        s: &mut Settings,
+        read_resolution: bool,
+        read_colors: bool,
+    ) {
         let resolution = raw.resolution.trim();
-        if !raw.inherit.resolution && !resolution.is_empty() {
+        if read_resolution && !raw.inherit.resolution && !resolution.is_empty() {
             match map_resolution(resolution) {
                 Some(r) => s.rdp_resolution = Some(r),
                 None => self.partly(
@@ -420,7 +534,7 @@ impl Builder {
             }
         }
         let colors = raw.colors.trim();
-        if !raw.inherit.colors && !colors.is_empty() {
+        if read_colors && !raw.inherit.colors && !colors.is_empty() {
             match map_colors(colors) {
                 Some(depth) => s.rdp_color_depth = Some(depth),
                 None => self.partly(
@@ -467,12 +581,12 @@ impl Builder {
         let own_domain =
             (!raw.inherit.domain && !raw.domain.is_empty()).then(|| raw.domain.clone());
         s.username.clone_from(&own_username);
+        s.domain.clone_from(&own_domain);
 
         if !raw.inherit.password {
             match &raw.password {
                 Some(password) => {
-                    s.credential =
-                        Some(self.entry_for(own_username, own_domain.clone(), password, name));
+                    s.credential = Some(self.entry_for(own_username, own_domain, password, name));
                 }
                 None => {
                     if raw.password_error {
@@ -505,17 +619,6 @@ impl Builder {
                     }
                 }
             }
-        }
-        if let Some(domain) = own_domain
-            && s.credential.is_none()
-        {
-            self.partly(
-                trail,
-                format!(
-                    "domain \"{}\" is not imported (no password to attach it to)",
-                    display(&domain)
-                ),
-            );
         }
         if !raw.inherit.username
             && raw.username.is_empty()

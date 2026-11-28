@@ -730,8 +730,8 @@ mod tests {
     use super::*;
     use crate::commands::{self, CommandError};
     use crate::import_commands::{
-        ApplyOptions, ImportKind, export_backup_to, export_connections_to, import_apply,
-        import_begin, import_cancel, import_inspect,
+        ApplyOptions, ImportKind, export_backup_to, export_connections_to, export_mremoteng_to,
+        import_apply, import_begin, import_cancel, import_inspect,
     };
     use fernjo_core::{NodeId, Protocol};
     use fernjo_vault::{
@@ -2192,6 +2192,32 @@ mod tests {
                 assert!(out.exists() || r.contains("vault_locked"), "{r}");
                 r
             }),
+            entry("export_mremoteng_to", |w| {
+                let elsewhere = tempfile::tempdir().unwrap();
+                let mut seen = String::new();
+                for (name, password) in [("plain.xml", None), ("secret.xml", Some(sec(EXPORT_PW)))]
+                {
+                    let out = elsewhere.path().join(name);
+                    let r = export_mremoteng_to(&w.st, &out, None, password.as_ref());
+                    match &r {
+                        // the written file is scanned like a response; positive control: with
+                        // a password, the one password entry of the world really is in it
+                        Ok(done) => {
+                            let passwords = usize::from(password.is_some());
+                            assert_eq!(done.report.counts.credentials, passwords);
+                            seen.push_str(&fs::read_to_string(&out).unwrap());
+                        }
+                        // only a password export of a locked vault is refused
+                        Err(e) => {
+                            assert!(password.is_some() && e.code == "vault_needed", "{e:?}");
+                            assert!(!out.exists());
+                        }
+                    }
+                    seen.push_str(&format!("{r:?}"));
+                    seen.push_str(&j(r));
+                }
+                seen
+            }),
             entry("apply_data_folder", |w| {
                 // not an IPC command (see `NOT_A_COMMAND`), but called here as a plain
                 // function: the state has no config folder, so this is refused; the response
@@ -2424,7 +2450,7 @@ mod tests {
     /// no `table()` entry. Each is exempt for the stated reason: no secret type appears in
     /// its signature (`choose_data_folder` returns `DataFolderInfo`, `restart_app` nothing; it
     /// takes the `Window`, which needs the running app just the same).
-    const APP_HANDLE_EXEMPT: [(&str, &str); 9] = [
+    const APP_HANDLE_EXEMPT: [(&str, &str); 10] = [
         (
             "choose_data_folder",
             "takes an AppHandle; returns only DataFolderInfo",
@@ -2444,6 +2470,10 @@ mod tests {
             "native dialog needs an AppHandle; returns only ExportInfo",
         ),
         (
+            "export_mremoteng",
+            "native dialog needs an AppHandle; returns only the file name and report",
+        ),
+        (
             "update_check",
             "takes an AppHandle; returns only UpdateStatus",
         ),
@@ -2461,13 +2491,15 @@ mod tests {
     /// `apply_data_folder` takes a path, so exposing it would let the webview point the data
     /// folder anywhere. Only the native picker (`choose_data_folder`) may reach it.
     ///
-    /// `import_begin`, `export_connections_to` and `export_backup_to` take a path as well: the
-    /// webview must never choose the file to read or write, only the native dialogs do.
-    const NOT_A_COMMAND: [&str; 4] = [
+    /// `import_begin`, `export_connections_to`, `export_backup_to` and `export_mremoteng_to`
+    /// take a path as well: the webview must never choose the file to read or write, only the
+    /// native dialogs do.
+    const NOT_A_COMMAND: [&str; 5] = [
         "apply_data_folder",
         "import_begin",
         "export_connections_to",
         "export_backup_to",
+        "export_mremoteng_to",
     ];
 
     #[test]

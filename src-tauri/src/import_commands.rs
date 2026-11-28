@@ -18,18 +18,24 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{MutexGuard, PoisonError};
 
-use fernjo_core::{Node, NodeKind, write_exact};
+use fernjo_core::{Node, NodeId, NodeKind, write_exact};
+use fernjo_fs::{FileMode, Parent, WriteOptions};
 use fernjo_import::backup::{self, BackupContents, BackupError};
 use fernjo_import::connections::{self, ConnectionsError, ConnectionsPlan};
 use fernjo_import::error::ImportError;
-use fernjo_import::mremoteng::{self, ImportPlan, PlannedEntry};
+use fernjo_import::mremoteng::export::{
+    self, CredentialSecret, ExportCredential, ExportCredentials, ExportError, ExportPlan,
+};
+use fernjo_import::mremoteng::{self, ImportPlan, PlannedEntry, write};
 use fernjo_import::report::Report;
-use fernjo_vault::{EntryId, FILE_NAME as VAULT_FILE_NAME, NewEntry, Vault};
+use fernjo_vault::{
+    EntryId, FILE_NAME as VAULT_FILE_NAME, NewEntry, Secret, SecretKind, Vault, VaultError,
+};
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 
 use crate::commands::{CommandError, Snapshot, ensure_writable, snapshot, with_store};
-use crate::state::{AppState, VaultStatus as State};
+use crate::state::{AppState, VaultState, VaultStatus as State};
 use crate::vault_commands::{VaultStatus, vault_status, with_vault};
 
 /// Largest `confCons.xml` that is read.
@@ -131,6 +137,14 @@ pub struct ExportInfo {
     pub dropped_credentials: usize,
 }
 
+/// A written mRemoteNG file: its name and what could not be carried over.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MremotengExport {
+    pub file_name: String,
+    pub report: Report,
+}
+
 fn error(code: &str, message: impl Into<String>) -> CommandError {
     CommandError {
         code: code.to_string(),
@@ -152,6 +166,12 @@ impl From<ConnectionsError> for CommandError {
 
 impl From<BackupError> for CommandError {
     fn from(e: BackupError) -> Self {
+        error(e.code(), e.to_string())
+    }
+}
+
+impl From<ExportError> for CommandError {
+    fn from(e: ExportError) -> Self {
         error(e.code(), e.to_string())
     }
 }
@@ -202,8 +222,9 @@ fn filter_of(kind: ImportKind) -> (&'static str, &'static [&'static str]) {
 /// Default file name of an export.
 fn export_file_name(kind: ImportKind, today: &str) -> String {
     match kind {
+        ImportKind::Mremoteng => format!("fernjo-mremoteng-{today}.xml"),
+        ImportKind::Connections => format!("fernjo-connections-{today}.json"),
         ImportKind::Backup => format!("fernjo-backup-{today}.fjbk"),
-        _ => format!("fernjo-connections-{today}.json"),
     }
 }
 
@@ -798,10 +819,117 @@ pub fn export_backup_to(
     })
 }
 
+/// What an mRemoteNG export writes, worked out the same way before the save dialog and while
+/// writing. With a password the master password is checked, the vault must be unlocked, and the
+/// tree and only the referenced credentials are copied under the vault and store locks (no private
+/// key is read); both locks are released before the plan is built. Without a password the vault is
+/// neither locked nor asked.
+fn mremoteng_plan(
+    state: &AppState,
+    folder: Option<NodeId>,
+    password: Option<&SecretString>,
+) -> Result<ExportPlan, CommandError> {
+    let Some(password) = password else {
+        let tree = with_store(state, |s| Ok(s.tree().clone()))?;
+        return Ok(export::plan(&tree, folder, None)?);
+    };
+    export::check_master(password)?;
+    require_unlocked_vault(state, "Exporting with passwords")?;
+    let vault_guard = state.vault.lock().map_err(|_| CommandError::internal())?;
+    let vault = match &*vault_guard {
+        VaultState::Open(v) if v.is_unlocked() => v,
+        // locked (or replaced) since the check above
+        _ => {
+            return Err(error(
+                "vault_needed",
+                "Exporting with passwords needs the vault, and the vault is locked: unlock it first",
+            ));
+        }
+    };
+    let (tree, credentials) = with_store(state, |s| {
+        let tree = s.tree().clone();
+        let mut credentials = ExportCredentials::new();
+        for id in export::referenced_credentials(&tree, folder)? {
+            if let Some(credential) = export_credential(vault, id)? {
+                credentials.insert(id, credential);
+            }
+        }
+        Ok((tree, credentials))
+    })?;
+    drop(vault_guard);
+    Ok(export::plan(&tree, folder, Some(&credentials))?)
+}
+
+/// The vault data of one credential as the export needs it; `None` when there is no such entry.
+fn export_credential(vault: &Vault, id: EntryId) -> Result<Option<ExportCredential>, CommandError> {
+    let entry = match vault.get(id) {
+        Ok(entry) => entry,
+        Err(VaultError::NotFound) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let secret = match entry.kind {
+        // the key is not exported, so it is not read
+        SecretKind::PrivateKey => CredentialSecret::PrivateKey,
+        SecretKind::Password => match vault.reveal(id)? {
+            Secret::Password { password } => CredentialSecret::Password(password),
+            Secret::PrivateKey { .. } => CredentialSecret::PrivateKey,
+        },
+    };
+    Ok(Some(ExportCredential {
+        username: entry.username,
+        domain: entry.domain,
+        secret,
+    }))
+}
+
+/// The checks of an mRemoteNG export that need no target file (master password, vault, folder,
+/// depth and password-count limits, and a tree that cannot fit into the file whatever its exact
+/// size turns out to be), run before the save dialog opens.
+pub fn export_mremoteng_precheck(
+    state: &AppState,
+    folder: Option<NodeId>,
+    password: Option<&SecretString>,
+) -> Result<(), CommandError> {
+    mremoteng_plan(state, folder, password).map(drop)
+}
+
+/// Writes `folder` (`None` = the whole tree) to `path` as an mRemoteNG connection file, with the
+/// stored passwords encrypted under `password` when there is one (the file is then readable by
+/// its owner only, on Unix). A refused export writes nothing.
+pub fn export_mremoteng_to(
+    state: &AppState,
+    path: &Path,
+    folder: Option<NodeId>,
+    password: Option<&SecretString>,
+) -> Result<MremotengExport, CommandError> {
+    ensure_export_target_allowed(state, path)?;
+    let plan = mremoteng_plan(state, folder, password)?;
+    let bytes = write::write(&plan, password)?;
+    let options = WriteOptions {
+        parent: Parent::CreateDefault,
+        backup: false,
+        file_mode: if password.is_some() {
+            FileMode::OwnerOnly
+        } else {
+            FileMode::Default
+        },
+    };
+    fernjo_fs::write_atomic(path, &bytes, options).map_err(|e| {
+        error(
+            "save_failed",
+            format!("could not save {}: {e}", path.display()),
+        )
+    })?;
+    Ok(MremotengExport {
+        file_name: file_name_of(path),
+        report: plan.report,
+    })
+}
+
 /// The `#[tauri::command]` wrappers registered in `run()`. The native dialogs run on a worker
 /// thread (`spawn_blocking`), never on the main thread or the async runtime. Only the picked
-/// file's name goes back to the webview; the path stays here. The commands that derive an
-/// Argon2 key (`import_inspect`, `export_backup`) also stay off the main thread.
+/// file's name goes back to the webview; the path stays here. The commands that derive keys
+/// (`import_inspect`, `export_backup`, `export_mremoteng`) also stay off the main thread.
 pub mod handlers {
     use super::*;
     use tauri::{AppHandle, Manager, State};
@@ -925,6 +1053,28 @@ pub mod handlers {
         })
         .await?
     }
+
+    /// Checks the export, asks where to save the mRemoteNG file and writes it (all on a worker
+    /// thread, as `export_backup` does). A `password` means "with passwords" and is the master
+    /// password of the file; it is wrapped at once. `None` when the dialog was cancelled (nothing
+    /// is written).
+    #[tauri::command]
+    pub async fn export_mremoteng(
+        app: AppHandle,
+        folder_id: Option<NodeId>,
+        password: Option<String>,
+    ) -> Result<Option<MremotengExport>, CommandError> {
+        let password = password.map(SecretString::from);
+        blocking(move || {
+            let state = app.state::<AppState>();
+            super::export_mremoteng_precheck(&state, folder_id, password.as_ref())?;
+            let Some(path) = save_blocking(&app, ImportKind::Mremoteng)? else {
+                return Ok(None);
+            };
+            super::export_mremoteng_to(&state, &path, folder_id, password.as_ref()).map(Some)
+        })
+        .await?
+    }
 }
 
 #[cfg(test)]
@@ -933,11 +1083,12 @@ mod tests {
     use crate::commands;
     use crate::state::AppState;
     use crate::vault_commands;
-    use fernjo_core::{Node, NodeKind};
+    use fernjo_core::{Node, NodeId, NodeKind};
     use fernjo_import::backup::{self, BackupContents};
     use fernjo_vault::{EntryId, KdfParams, NewEntry, Secret};
     use secrecy::SecretString;
     use serde_json::{Value, json};
+    use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -1110,6 +1261,10 @@ mod tests {
         assert_eq!(
             export_file_name(ImportKind::Backup, "2026-01-02"),
             "fernjo-backup-2026-01-02.fjbk"
+        );
+        assert_eq!(
+            export_file_name(ImportKind::Mremoteng, "2026-01-02"),
+            "fernjo-mremoteng-2026-01-02.xml"
         );
     }
 
@@ -2389,5 +2544,365 @@ mod tests {
                 .join(fernjo_core::FILE_NAME)
                 .exists()
         );
+    }
+
+    // ---- export for mRemoteNG ---------------------------------------------------------------
+
+    const EXPORT_MASTER: &str = "mremoteng-master-ünï";
+
+    fn set_credential(st: &AppState, node: NodeId, credential: EntryId) {
+        let patch = serde_json::from_value(json!({ "credential": credential })).unwrap();
+        commands::update_node(st, node, patch).unwrap();
+    }
+
+    fn add_entry(st: &AppState, entry: NewEntry) -> EntryId {
+        vault_commands::with_vault(st, |v| Ok(v.add(entry)?)).unwrap()
+    }
+
+    fn add_connection(st: &AppState, parent: NodeId, name: &str) -> NodeId {
+        commands::create_connection(
+            st,
+            Some(parent),
+            None,
+            name.into(),
+            fernjo_core::Protocol::Ssh,
+            "host".into(),
+        )
+        .unwrap()
+        .id
+        .unwrap()
+    }
+
+    /// An unlocked vault and a folder with a password, one connection that inherits it, one with
+    /// its own password and one with a private key. Returns the state and the folder.
+    fn mremoteng_source(data: &Path) -> (AppState, NodeId) {
+        let s = st(data);
+        unlocked(&s);
+        let folder = commands::create_folder(&s, None, None, "servers".into())
+            .unwrap()
+            .id
+            .unwrap();
+        add_connection(&s, folder, "inherits");
+        let own = add_connection(&s, folder, "own");
+        let keyed = add_connection(&s, folder, "keyed");
+        let shared = add_entry(&s, new_entry("shared", "folder-pässword <&>\"'"));
+        set_credential(&s, folder, shared);
+        let special = add_entry(&s, new_entry("special", "own-password-2"));
+        set_credential(&s, own, special);
+        let mut key = new_entry("key", "unused");
+        key.secret = Secret::PrivateKey {
+            key: sec("PRIVATE-KEY-MATERIAL"),
+            passphrase: Some(sec("KEY-PASSPHRASE")),
+        };
+        let key = add_entry(&s, key);
+        set_credential(&s, keyed, key);
+        (s, folder)
+    }
+
+    /// Per connection name the password of the credential in effect (`None`: there is none or it
+    /// is not a password).
+    fn connection_passwords(st: &AppState) -> BTreeMap<String, Option<String>> {
+        fn walk(
+            nodes: &[Node],
+            above: Option<EntryId>,
+            entries: &[(EntryId, Value)],
+            out: &mut BTreeMap<String, Option<String>>,
+        ) {
+            for node in nodes {
+                let here = node.settings.credential.or(above);
+                match &node.kind {
+                    NodeKind::Folder { children } => walk(children, here, entries, out),
+                    NodeKind::Connection { .. } => {
+                        let password = entries
+                            .iter()
+                            .find(|(id, _)| Some(*id) == here)
+                            .and_then(|(_, e)| e["secret"]["password"].as_str())
+                            .map(str::to_string);
+                        assert!(out.insert(node.name.clone(), password).is_none());
+                    }
+                }
+            }
+        }
+        let tree = commands::with_store(st, |s| Ok(s.tree().clone())).unwrap();
+        let mut out = BTreeMap::new();
+        walk(tree.children(), None, &entries_json(st), &mut out);
+        out
+    }
+
+    #[test]
+    fn mremoteng_export_without_passwords_works_with_a_locked_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, folder) = mremoteng_source(&dir.path().join("d"));
+        vault_commands::vault_lock(&s).unwrap();
+        let out = dir.path().join("c.xml");
+        for scope in [None, Some(folder)] {
+            export_mremoteng_precheck(&s, scope, None).unwrap();
+            let done = export_mremoteng_to(&s, &out, scope, None).unwrap();
+            assert_eq!(done.file_name, "c.xml");
+            assert_eq!(done.report.counts.ssh, 3);
+            assert_eq!(done.report.counts.credentials, 0);
+            let text = fs::read_to_string(&out).unwrap();
+            assert!(text.contains("<mrng:Connections") && text.contains("Name=\"inherits\""));
+        }
+        // the vault is not even looked at: an unusable one does not matter
+        let data = dir.path().join("bad");
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join(fernjo_vault::FILE_NAME), b"garbage").unwrap();
+        export_mremoteng_to(&st(&data), &out, None, None).unwrap();
+    }
+
+    #[test]
+    fn mremoteng_export_with_passwords_needs_an_unlocked_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("c.xml");
+        let none = st(&dir.path().join("none"));
+        let (locked, _) = mremoteng_source(&dir.path().join("locked"));
+        vault_commands::vault_lock(&locked).unwrap();
+        // locked, and no node refers to a credential: refused all the same
+        let empty = st(&dir.path().join("empty"));
+        unlocked(&empty);
+        vault_commands::vault_lock(&empty).unwrap();
+        let password = sec(EXPORT_MASTER);
+        for s in [&none, &locked, &empty] {
+            let e = export_mremoteng_precheck(s, None, Some(&password)).unwrap_err();
+            assert_eq!(e.code, "vault_needed");
+            let e = export_mremoteng_to(s, &out, None, Some(&password)).unwrap_err();
+            assert_eq!(e.code, "vault_needed");
+            assert!(!out.exists());
+        }
+        let data = dir.path().join("bad");
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join(fernjo_vault::FILE_NAME), b"garbage").unwrap();
+        let e = export_mremoteng_to(&st(&data), &out, None, Some(&password)).unwrap_err();
+        assert_eq!(e.code, "vault_unusable");
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn mremoteng_export_with_passwords_imports_with_the_master() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, folder) = mremoteng_source(&dir.path().join("src"));
+        let mut expected = connection_passwords(&src);
+        assert_eq!(expected.values().filter(|p| p.is_some()).count(), 2);
+        // the one case fernjo cannot read back (and the report says so): the connection with a
+        // private key has no password in the file and takes its folder's when imported
+        assert_eq!(expected["keyed"], None);
+        expected.insert("keyed".into(), expected["inherits"].clone());
+        for (scope, name) in [(None, "all.xml"), (Some(folder), "folder.xml")] {
+            let out = dir.path().join(name);
+            let password = sec(EXPORT_MASTER);
+            export_mremoteng_precheck(&src, scope, Some(&password)).unwrap();
+            let done = export_mremoteng_to(&src, &out, scope, Some(&password)).unwrap();
+            assert_eq!(done.report.counts.credentials, 2);
+            assert!(done.report.problems.iter().any(|line| {
+                line.path.ends_with("keyed")
+                    && line.text.contains("fernjo would take the folder's value")
+            }));
+            let text = fs::read_to_string(&out).unwrap();
+            for secret in [
+                EXPORT_MASTER,
+                "folder-p",
+                "own-password-2",
+                "PRIVATE-KEY-MATERIAL",
+                "KEY-PASSPHRASE",
+            ] {
+                assert!(!text.contains(secret), "{secret} is readable in the file");
+                assert!(!format!("{done:?}").contains(secret));
+            }
+            let dst = st(&dir.path().join(format!("dst-{name}")));
+            unlocked(&dst);
+            let e = inspect(&dst, ImportKind::Mremoteng, &out, Some("not the master"));
+            assert_eq!(e.unwrap_err().code, "wrong_key");
+            inspect(&dst, ImportKind::Mremoteng, &out, Some(EXPORT_MASTER)).unwrap();
+            apply(&dst).unwrap();
+            assert_eq!(connection_passwords(&dst), expected);
+        }
+    }
+
+    #[test]
+    fn a_vault_locked_after_the_precheck_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _) = mremoteng_source(&dir.path().join("d"));
+        let out = dir.path().join("c.xml");
+        let password = sec(EXPORT_MASTER);
+        export_mremoteng_precheck(&s, None, Some(&password)).unwrap();
+        vault_commands::vault_lock(&s).unwrap();
+        let e = export_mremoteng_to(&s, &out, None, Some(&password)).unwrap_err();
+        assert_eq!(e.code, "vault_needed");
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn a_folder_deleted_after_the_precheck_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, folder) = mremoteng_source(&dir.path().join("d"));
+        let out = dir.path().join("c.xml");
+        let password = sec(EXPORT_MASTER);
+        export_mremoteng_precheck(&s, Some(folder), Some(&password)).unwrap();
+        commands::delete_node(&s, folder).unwrap();
+        for password in [None, Some(&password)] {
+            let e = export_mremoteng_to(&s, &out, Some(folder), password).unwrap_err();
+            assert_eq!(e.code, "export_no_such_folder");
+            assert!(!out.exists());
+        }
+    }
+
+    #[test]
+    fn a_refused_mremoteng_export_leaves_an_existing_file_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _) = mremoteng_source(&dir.path().join("d"));
+        let out = file(dir.path(), "c.xml", b"keep me");
+        let short = sec("elevenchars");
+        let e = export_mremoteng_precheck(&s, None, Some(&short)).unwrap_err();
+        assert_eq!(e.code, "master_password_too_short");
+        let e = export_mremoteng_to(&s, &out, None, Some(&short)).unwrap_err();
+        assert_eq!(e.code, "master_password_too_short");
+        assert_eq!(fs::read(&out).unwrap(), b"keep me");
+        // a target that cannot be written is `save_failed`
+        let e = export_mremoteng_to(&s, dir.path(), None, None).unwrap_err();
+        assert_eq!(e.code, "save_failed");
+    }
+
+    fn tree_node(name: &str, credential: Option<EntryId>, kind: NodeKind) -> Node {
+        Node {
+            id: NodeId::new_v4(),
+            name: name.into(),
+            description: String::new(),
+            settings: fernjo_core::Settings {
+                credential,
+                ..Default::default()
+            },
+            kind,
+        }
+    }
+
+    fn connections_of(count: usize, credential: Option<EntryId>, description: &str) -> Vec<Node> {
+        (0..count)
+            .map(|_| {
+                let kind = NodeKind::Connection {
+                    protocol: fernjo_core::Protocol::Ssh,
+                    host: "host".into(),
+                };
+                let mut node = tree_node("c", credential, kind);
+                node.description = description.to_owned();
+                node
+            })
+            .collect()
+    }
+
+    fn replace_tree(st: &AppState, nodes: Vec<Node>) {
+        commands::with_store(st, |s| {
+            s.replace_tree(fernjo_core::Tree::from_children(nodes))
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// The export is refused with `code`, onto a new path and onto an existing file: nothing is
+    /// created in `out` and the existing file keeps its bytes.
+    fn assert_export_writes_nothing(
+        st: &AppState,
+        out: &Path,
+        password: Option<&SecretString>,
+        code: &str,
+    ) {
+        fs::create_dir_all(out).unwrap();
+        let existing = file(out, "existing.xml", b"keep me");
+        for target in [out.join("new.xml"), existing.clone()] {
+            let e = export_mremoteng_to(st, &target, None, password).unwrap_err();
+            assert_eq!(e.code, code, "{target:?}");
+        }
+        assert_eq!(fs::read(&existing).unwrap(), b"keep me");
+        // no new file, not even a temporary one
+        let names: Vec<_> = fs::read_dir(out)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["existing.xml"]);
+    }
+
+    #[test]
+    fn a_tree_too_deep_for_the_file_is_refused_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = st(&dir.path().join("d"));
+        // 60 levels: the most a fernjo tree holds, one more than the file may
+        let mut deep = connections_of(1, None, "").remove(0);
+        for _ in 0..59 {
+            let kind = NodeKind::Folder {
+                children: vec![deep],
+            };
+            deep = tree_node("f", None, kind);
+        }
+        replace_tree(&s, vec![deep]);
+        let e = export_mremoteng_precheck(&s, None, None).unwrap_err();
+        assert_eq!(e.code, "export_too_deep");
+        assert_export_writes_nothing(&s, &dir.path().join("out"), None, "export_too_deep");
+    }
+
+    #[test]
+    fn too_many_passwords_are_refused_and_write_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = st(&dir.path().join("d"));
+        unlocked(&s);
+        let entry = add_entry(&s, new_entry("shared", "pw"));
+        replace_tree(&s, connections_of(2000, Some(entry), ""));
+        let password = sec(EXPORT_MASTER);
+        let code = "export_too_many_passwords";
+        let e = export_mremoteng_precheck(&s, None, Some(&password)).unwrap_err();
+        assert_eq!(e.code, code);
+        assert_export_writes_nothing(&s, &dir.path().join("out"), Some(&password), code);
+    }
+
+    #[test]
+    fn a_tree_that_cannot_fit_into_the_file_is_refused_before_the_dialog_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = st(&dir.path().join("d"));
+        // more than 2 KB a connection in the file
+        replace_tree(&s, connections_of(20_000, None, ""));
+        let e = export_mremoteng_precheck(&s, None, None).unwrap_err();
+        assert_eq!(e.code, "export_too_large");
+        assert_export_writes_nothing(&s, &dir.path().join("out"), None, "export_too_large");
+    }
+
+    #[test]
+    fn a_file_that_turns_out_too_large_while_writing_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = st(&dir.path().join("d"));
+        // a line break takes five bytes in the file: only the writer can know that it is too much
+        replace_tree(&s, connections_of(2000, None, &"\n".repeat(4096)));
+        export_mremoteng_precheck(&s, None, None).unwrap();
+        assert_export_writes_nothing(&s, &dir.path().join("out"), None, "export_too_large");
+    }
+
+    #[test]
+    fn mremoteng_export_into_the_data_folder_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("d");
+        let (s, _) = mremoteng_source(&data);
+        let before = fs::read(data.join(fernjo_core::FILE_NAME)).unwrap();
+        let password = sec(EXPORT_MASTER);
+        for target in [data.join(fernjo_core::FILE_NAME), data.join("c.xml")] {
+            for password in [None, Some(&password)] {
+                let e = export_mremoteng_to(&s, &target, None, password).unwrap_err();
+                assert_eq!(e.code, "export_target_not_allowed", "{target:?}");
+            }
+        }
+        assert_eq!(fs::read(data.join(fernjo_core::FILE_NAME)).unwrap(), before);
+        assert!(!data.join("c.xml").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_password_export_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _) = mremoteng_source(&dir.path().join("d"));
+        // also when it replaces a file others could read
+        let out = file(dir.path(), "c.xml", b"old");
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o644)).unwrap();
+        export_mremoteng_to(&s, &out, None, Some(&sec(EXPORT_MASTER))).unwrap();
+        let mode = fs::metadata(&out).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 }

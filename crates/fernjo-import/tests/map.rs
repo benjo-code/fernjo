@@ -365,15 +365,305 @@ fn undecryptable_password_is_reported_and_the_node_imports_without_one() {
 // ---- report ----------------------------------------------------------------
 
 #[test]
-fn domain_without_password_is_partly_mapped() {
+fn domain_without_password_becomes_the_domain_setting() {
     let mut n = ssh("a");
     n.domain = "CORP".to_owned();
     let p = run(vec![n]);
-    assert_eq!(p.report.counts.partial, 1);
-    assert!(p.report.partial[0].text.contains("domain"));
-    // A domain that travels with a password is fully mapped.
-    let q = run(vec![pw(ssh("b"), "u", "CORP", "x")]);
-    assert_eq!(q.report.counts.partial, 0);
+    assert_eq!(
+        children(&p.folder)[0].settings.domain.as_deref(),
+        Some("CORP")
+    );
+    assert!(p.report.partial.is_empty());
+}
+
+#[test]
+fn a_domain_with_a_password_is_on_the_setting_and_on_the_entry() {
+    let p = run(vec![pw(ssh("a"), "u", "CORP", "x")]);
+    assert_eq!(
+        children(&p.folder)[0].settings.domain.as_deref(),
+        Some("CORP")
+    );
+    assert_eq!(p.entries[0].entry.domain.as_deref(), Some("CORP"));
+}
+
+#[test]
+fn an_inherited_domain_stays_unset() {
+    let mut n = inheriting(ssh("a"));
+    n.domain = "CORP".to_owned();
+    assert_eq!(children(&run(vec![n]).folder)[0].settings.domain, None);
+}
+
+const NO_DOMAIN: &str = "has no domain of its own";
+
+fn domained(mut n: RawNode, domain: &str) -> RawNode {
+    n.domain = domain.to_owned();
+    n
+}
+
+#[test]
+fn an_empty_own_domain_below_a_folder_domain_is_reported() {
+    let rdp = || conn("r", "RDP", "h");
+    let mut inherits = domained(conn("inherits", "RDP", "h"), "");
+    inherits.inherit.domain = true;
+    // a local account: own password, own empty domain
+    let local = pw(conn("local", "RDP", "h"), "admin", "", "pw");
+    let through = inheriting(folder("Through", vec![rdp()]));
+    let inner = domained(folder("Inner", vec![rdp()]), "LAB");
+    let outer = domained(
+        folder(
+            "Outer",
+            vec![
+                local,
+                folder("Sub", vec![]),
+                ssh("shell"),
+                inherits,
+                domained(conn("own", "RDP", "h"), "OWN"),
+                through,
+                inner,
+            ],
+        ),
+        "CORP",
+    );
+    let p = run(vec![outer]);
+    for report in [&p.report, &p.report_without_passwords] {
+        let got: Vec<(&str, &str)> = report
+            .partial
+            .iter()
+            .filter(|l| l.text.contains(NO_DOMAIN))
+            .map(|l| (l.path.as_str(), l.text.as_str()))
+            .collect();
+        let outer_line =
+            "has no domain of its own in mRemoteNG; it now uses the domain of folder \"Outer\"";
+        let inner_line =
+            "has no domain of its own in mRemoteNG; it now uses the domain of folder \"Inner\"";
+        assert_eq!(
+            got,
+            [
+                ("Outer / local", outer_line),
+                ("Outer / Sub", outer_line),
+                ("Outer / Through / r", outer_line),
+                ("Outer / Inner / r", inner_line),
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_folder_that_only_inherits_a_domain_is_not_named_for_it() {
+    // the folder's stored value is ignored because it is inherited, so nothing is taken from it
+    let mut f = domained(folder("F", vec![conn("r", "RDP", "h")]), "CORP");
+    f.inherit.domain = true;
+    let p = run(vec![f, conn("top", "RDP", "h")]);
+    assert!(p.report.partial.iter().all(|l| !l.text.contains(NO_DOMAIN)));
+}
+
+/// An RDP connection that takes its password and user name from above, with its own domain.
+fn rdp_with_domain(name: &str, domain: &str) -> RawNode {
+    let mut n = domained(inheriting(conn(name, "RDP", "h")), domain);
+    n.inherit.domain = false;
+    n
+}
+
+fn entry_domains(p: &ImportPlan) -> Vec<Option<&str>> {
+    p.entries
+        .iter()
+        .map(|e| e.entry.domain.as_deref())
+        .collect()
+}
+
+#[test]
+fn an_rdp_domain_of_its_own_takes_the_domain_off_the_inherited_entry() {
+    let f = pw(folder("F", vec![rdp_with_domain("r", "B")]), "u", "A", "pw");
+    let p = run(vec![f]);
+    // a domain on the entry would beat the connection's own when connecting
+    assert_eq!(entry_domains(&p), [None]);
+    let e = &p.entries[0];
+    assert_eq!(e.entry.username.as_deref(), Some("u"));
+    assert_eq!(e.entry.name, "u@A");
+    assert_eq!(password_of(e), "pw");
+    let f = &children(&p.folder)[0];
+    assert_eq!(f.settings.domain.as_deref(), Some("A"));
+    assert_eq!(f.settings.credential, Some(e.id));
+    let r = &children(f)[0];
+    assert_eq!(r.settings.domain.as_deref(), Some("B"));
+    assert_eq!(r.settings.credential, None);
+}
+
+#[test]
+fn ssh_connections_and_folders_with_another_domain_leave_the_entry_domain() {
+    let mut shell = domained(inheriting(ssh("s")), "B");
+    shell.inherit.domain = false;
+    let mut sub = domained(
+        inheriting(folder("Sub", vec![inheriting(ssh("below"))])),
+        "C",
+    );
+    sub.inherit.domain = false;
+    let f = pw(folder("F", vec![shell, sub]), "u", "A", "pw");
+    let p = run(vec![f]);
+    assert_eq!(entry_domains(&p), [Some("A")]);
+}
+
+#[test]
+fn rdp_connections_with_the_same_effective_domain_leave_the_entry_domain() {
+    // an own password brings its own entry, whatever the folder's one says
+    let own = pw(conn("own", "RDP", "h"), "u", "B", "pw2");
+    let f = pw(
+        folder(
+            "F",
+            vec![
+                inheriting(conn("inherits", "RDP", "h")),
+                rdp_with_domain("same", "A"),
+                rdp_with_domain("padded", " A "),
+                inheriting(folder("Sub", vec![inheriting(conn("deep", "RDP", "h"))])),
+                own,
+            ],
+        ),
+        "u",
+        "A",
+        "pw",
+    );
+    let p = run(vec![f]);
+    assert_eq!(entry_domains(&p), [Some("A"), Some("B")]);
+}
+
+#[test]
+fn a_domain_inherited_from_a_folder_between_counts_too() {
+    let mut between = domained(
+        inheriting(folder("Between", vec![inheriting(conn("r", "RDP", "h"))])),
+        "B",
+    );
+    between.inherit.domain = false;
+    let p = run(vec![pw(folder("F", vec![between]), "u", "A", "pw")]);
+    assert_eq!(entry_domains(&p), [None]);
+}
+
+#[test]
+fn a_blank_rdp_domain_counts_as_another_one() {
+    // fernjo reads a blank setting as no domain, so the entry must not bring one back
+    let f = pw(
+        folder("F", vec![rdp_with_domain("r", "  ")]),
+        "u",
+        "A",
+        "pw",
+    );
+    assert_eq!(entry_domains(&run(vec![f])), [None]);
+}
+
+#[test]
+fn one_conflict_takes_the_domain_off_a_shared_entry() {
+    let first = pw(
+        folder("One", vec![inheriting(conn("r", "RDP", "h"))]),
+        "u",
+        "A",
+        "pw",
+    );
+    let second = pw(
+        folder("Two", vec![rdp_with_domain("r", "B")]),
+        "u",
+        "A",
+        "pw",
+    );
+    let other = pw(
+        folder("Other", vec![inheriting(conn("r", "RDP", "h"))]),
+        "u",
+        "C",
+        "pw",
+    );
+    // a later holder of the shared entry does not put the domain back
+    let third = pw(conn("later", "RDP", "h"), "u", "A", "pw");
+    let p = run(vec![first, second, other, third]);
+    assert_eq!(entry_domains(&p), [None, Some("C")]);
+    assert_eq!(p.entries[0].entry.name, "u@A");
+    assert_eq!(p.report.counts.credentials, 2);
+    assert_eq!(p.report.counts.shared_credentials, 1);
+    let top = children(&p.folder);
+    // every other user of the entry has the domain as a setting, its own or inherited
+    for holder in [&top[0], &top[1], &top[3]] {
+        assert_eq!(holder.settings.credential, Some(p.entries[0].id));
+        assert_eq!(holder.settings.domain.as_deref(), Some("A"));
+    }
+    assert_eq!(children(&top[0])[0].settings.domain, None);
+}
+
+fn rdp_inheriting_display() -> RawNode {
+    let mut n = conn("r", "RDP", "h");
+    n.inherit.resolution = true;
+    n.inherit.colors = true;
+    n
+}
+
+fn displaying(mut n: RawNode, resolution: &str, colors: &str) -> RawNode {
+    n.resolution = resolution.to_owned();
+    n.colors = colors.to_owned();
+    n
+}
+
+#[test]
+fn folder_display_settings_are_read_when_an_rdp_child_inherits_them() {
+    let f = displaying(
+        folder("F", vec![rdp_inheriting_display()]),
+        "Res1920x1080",
+        "Colors16Bit",
+    );
+    let p = run(vec![f]);
+    let f = &children(&p.folder)[0];
+    assert_eq!(
+        f.settings.rdp_resolution,
+        Some(RdpResolution::Fixed {
+            width: 1920,
+            height: 1080
+        })
+    );
+    assert_eq!(f.settings.rdp_color_depth, Some(16));
+    assert_eq!(children(f)[0].settings.rdp_color_depth, None);
+}
+
+#[test]
+fn folder_display_settings_nobody_inherits_stay_unset() {
+    let own = displaying(conn("r", "RDP", "h"), "FitToWindow", "Colors32Bit");
+    let mut shell = ssh("s");
+    shell.inherit.resolution = true;
+    shell.inherit.colors = true;
+    for kids in [vec![own], vec![shell], vec![]] {
+        let p = run(vec![displaying(
+            folder("F", kids),
+            "SmartSize",
+            "Colors256",
+        )]);
+        let f = &children(&p.folder)[0];
+        assert_eq!(
+            (f.settings.rdp_resolution, f.settings.rdp_color_depth),
+            (None, None)
+        );
+        assert!(!p.report.partial.iter().any(|l| l.path == "F"));
+    }
+}
+
+#[test]
+fn display_inheritance_passes_through_an_inheriting_folder() {
+    let mut mid = folder("M", vec![rdp_inheriting_display()]);
+    mid.inherit.resolution = true;
+    mid.inherit.colors = true;
+    let p = run(vec![displaying(
+        folder("F", vec![mid]),
+        "FitToWindow",
+        "Colors24Bit",
+    )]);
+    let f = &children(&p.folder)[0];
+    assert_eq!(f.settings.rdp_color_depth, Some(24));
+    assert_eq!(children(f)[0].settings.rdp_color_depth, None);
+}
+
+#[test]
+fn an_inherited_unsupported_folder_value_is_reported_on_the_folder() {
+    let p = run(vec![displaying(
+        folder("F", vec![rdp_inheriting_display()]),
+        "SmartSize",
+        "Colors256",
+    )]);
+    for needle in ["resolution \"SmartSize\"", "colour depth \"Colors256\""] {
+        assert!(find(&p.report.partial, "F", needle).is_some(), "{needle}");
+    }
 }
 
 #[test]

@@ -305,6 +305,14 @@ export interface Api {
   /** Opens the save dialog and writes the file; `null` when it was cancelled. */
   exportConnections(): Promise<ExportInfo | null>;
   exportBackup(password: string): Promise<ExportInfo | null>;
+  /**
+   * Writes the folder (`null` = everything) as an mRemoteNG file. A password is the file's
+   * master password and means "with passwords".
+   */
+  exportMremoteng(
+    folderId: string | null,
+    password: string | null,
+  ): Promise<MremotengExport | null>;
   syncStatus(): Promise<SyncStatus>;
   /** `caPem` is `null` when the hub's certificate comes from a public CA. */
   syncSetup(
@@ -477,6 +485,12 @@ export interface ExportInfo {
   fileName: string;
   /** Credential references left out of a connections export. */
   droppedCredentials: number;
+}
+
+export interface MremotengExport {
+  fileName: string;
+  /** What the format could not carry; `counts.credentials` is the passwords written. */
+  report: Report;
 }
 
 export type SessionState = "connecting" | "needsVault" | "connected" | "disconnected";

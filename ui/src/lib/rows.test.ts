@@ -1,6 +1,13 @@
 import { describe, expect, test } from "vitest";
 import { conn, folder } from "./testing";
-import { countDescendants, findNode, flattenRows, matchesFilter, selectionTops } from "./rows";
+import {
+  countDescendants,
+  findNode,
+  flattenRows,
+  folderPaths,
+  matchesFilter,
+  selectionTops,
+} from "./rows";
 
 const tree = () => [
   folder("Homelab", [conn("pve-01"), conn("DC01", "rdp", { description: "domain controller" })]),
@@ -120,4 +127,19 @@ describe("selectionTops", () => {
     expect(selectionTops(rows, new Set(["DC01", "pve-01"]))).toEqual(["pve-01", "DC01"]);
     expect(selectionTops(rows, new Set())).toEqual([]);
   });
+});
+
+test("folder_paths_lists_folders_in_order", () => {
+  const nested = [
+    conn("top"),
+    folder("Customers", [folder("Acme", [conn("web")]), conn("db"), folder("Globex")]),
+    folder("Lab"),
+  ];
+  expect(folderPaths(nested)).toEqual([
+    { id: "Customers", path: "Customers" },
+    { id: "Acme", path: "Customers / Acme" },
+    { id: "Globex", path: "Customers / Globex" },
+    { id: "Lab", path: "Lab" },
+  ]);
+  expect(folderPaths([conn("only")])).toEqual([]);
 });
