@@ -136,6 +136,39 @@ impl Outcome {
     }
 }
 
+/// The answers that hold for the rest of a job.
+#[derive(Debug, Default)]
+pub(super) struct Overwrites {
+    /// Whether to replace, once "Replace all" or "Skip all" was answered.
+    all: Option<bool>,
+}
+
+impl Overwrites {
+    /// Whether the file `question` is about is to be replaced. Asks unless an earlier answer holds
+    /// for all. The answer "cancel" is [`SftpError::Cancelled`], as is a cancel of the job while
+    /// the question is open.
+    pub(super) async fn replace<H: JobHooks>(
+        &mut self,
+        hooks: &H,
+        question: OverwriteQuestion,
+    ) -> Result<bool, SftpError> {
+        if let Some(all) = self.all {
+            return Ok(all);
+        }
+        let answer = hooks
+            .cancel()
+            .stop(async { Ok(hooks.ask_overwrite(question).await) })
+            .await?;
+        match answer {
+            Overwrite::Replace => Ok(true),
+            Overwrite::Skip => Ok(false),
+            Overwrite::ReplaceAll => Ok(*self.all.insert(true)),
+            Overwrite::SkipAll => Ok(*self.all.insert(false)),
+            Overwrite::Cancel => Err(SftpError::Cancelled),
+        }
+    }
+}
+
 /// A name or path for a report line: fit to be shown, and cut in the middle when it is long, as the
 /// server decides its length.
 pub(super) fn shown(bytes: &[u8]) -> String {

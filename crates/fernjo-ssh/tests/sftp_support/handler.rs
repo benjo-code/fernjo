@@ -4,7 +4,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use russh_sftp::protocol::{
-    Attrs, File, FileAttributes, Handle, Name, SftpHandle, SftpString, Status, StatusCode,
+    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, SftpHandle, SftpString, Status,
+    StatusCode,
 };
 use russh_sftp::server::{self, StatusReply};
 use tokio::sync::mpsc;
@@ -14,11 +15,12 @@ use super::tree::{
 };
 use super::{BATCH, Behaviour, HOME, MAX_PACKET_LEN, MTIME, Op};
 
-/// An open folder: what is still to be sent, and the replies so far.
+/// An open folder (what is still to be sent, and the replies so far) or an open file (its path).
 #[derive(Default)]
 struct Open {
     pending: VecDeque<File>,
     replies: usize,
+    file: Option<Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -41,6 +43,14 @@ impl State {
 
     pub(super) fn open_handles(&self) -> usize {
         self.handles.len()
+    }
+
+    /// Keeps `open` and returns its handle.
+    fn keep(&mut self, open: Open) -> SftpHandle {
+        self.opened += 1;
+        let handle = self.opened.to_string().into_bytes();
+        self.handles.insert(handle.clone(), open);
+        SftpHandle::from(handle)
     }
 
     fn changed(&mut self, what: &str, path: &[u8]) {
@@ -96,10 +106,20 @@ impl Server {
         let state = lock(&self.state);
         let key = resolve(&state.tree, HOME.as_bytes(), path, follow, 0)
             .ok_or_else(|| status(StatusCode::NoSuchFile))?;
-        Ok(Attrs {
-            id,
-            attrs: state.tree[&key].attrs(),
-        })
+        let mut attrs = state.tree[&key].attrs();
+        self.announce(&key, &mut attrs);
+        Ok(Attrs { id, attrs })
+    }
+
+    /// Puts the size a behaviour wants announced for `path` into `attrs`.
+    fn announce(&self, path: &[u8], attrs: &mut FileAttributes) {
+        for behaviour in &self.behaviours {
+            match behaviour {
+                Behaviour::AnnounceSize(at, size) if at == path => attrs.size = Some(*size),
+                Behaviour::NoSize(at) if at == path => attrs.size = None,
+                _ => {}
+            }
+        }
     }
 }
 
@@ -165,6 +185,10 @@ impl server::Handler for Server {
                 .collect(),
             None => children(&state.tree, &key),
         };
+        for entry in &mut pending {
+            let path = join(&key, entry.filename.as_bytes());
+            self.announce(&path, &mut entry.attrs);
+        }
         if self.has(|b| matches!(b, Behaviour::UntypedListing)) {
             for entry in &mut pending {
                 entry.attrs = FileAttributes::default();
@@ -178,17 +202,72 @@ impl server::Handler for Server {
                 }
             }
         }
-        state.opened += 1;
-        let handle = state.opened.to_string().into_bytes();
-        let open = Open {
+        let handle = state.keep(Open {
             pending,
-            replies: 0,
-        };
-        state.handles.insert(handle.clone(), open);
-        Ok(Handle {
-            id,
-            handle: SftpHandle::from(handle),
-        })
+            ..Open::default()
+        });
+        Ok(Handle { id, handle })
+    }
+
+    /// Opens a file to read it; links are followed.
+    async fn open(
+        &mut self,
+        id: u32,
+        filename: SftpString,
+        _pflags: OpenFlags,
+        _attrs: FileAttributes,
+    ) -> Result<Handle, Self::Error> {
+        self.gate(Op::Open).await;
+        self.permitted(filename.as_bytes())?;
+        let mut state = lock(&self.state);
+        let key = resolve(&state.tree, HOME.as_bytes(), filename.as_bytes(), true, 0)
+            .ok_or_else(|| status(StatusCode::NoSuchFile))?;
+        let content = &state.tree[&key].content;
+        if !matches!(content, Content::Bytes(_) | Content::Generated(_)) {
+            return Err(status(StatusCode::Failure));
+        }
+        let handle = state.keep(Open {
+            file: Some(key),
+            ..Open::default()
+        });
+        Ok(Handle { id, handle })
+    }
+
+    async fn read(
+        &mut self,
+        id: u32,
+        handle: SftpHandle,
+        offset: u64,
+        len: u32,
+    ) -> Result<Data, Self::Error> {
+        self.gate(Op::Read).await;
+        let mut wanted = len as usize;
+        for behaviour in &self.behaviours {
+            match behaviour {
+                Behaviour::StallReadAt(from) if offset >= *from => {
+                    std::future::pending::<()>().await;
+                }
+                Behaviour::EmptyData => return Ok(Data { id, data: vec![] }),
+                Behaviour::ShortReads(most) => wanted = wanted.min(*most),
+                Behaviour::TooMuchData => {
+                    let data = vec![b'!'; wanted + 1];
+                    return Ok(Data { id, data });
+                }
+                _ => {}
+            }
+        }
+        let state = lock(&self.state);
+        let node = state
+            .handles
+            .get(handle.as_bytes())
+            .and_then(|open| open.file.as_ref())
+            .and_then(|key| state.tree.get(key))
+            .ok_or_else(|| status(StatusCode::Failure))?;
+        let data = node.content.chunk(offset, wanted);
+        if data.is_empty() {
+            return Err(status(StatusCode::Eof));
+        }
+        Ok(Data { id, data })
     }
 
     async fn readdir(&mut self, id: u32, handle: SftpHandle) -> Result<Name, Self::Error> {

@@ -50,6 +50,8 @@ pub enum Op {
     Remove,
     Rmdir,
     Mkdir,
+    Open,
+    Read,
     Rename,
 }
 
@@ -78,6 +80,18 @@ pub enum Behaviour {
     Stall(Op),
     /// `readdir` is answered with a packet above the 256 KiB limit.
     OversizePacket,
+    /// A file opened for reading carries more bytes in every reply than were asked for.
+    TooMuchData,
+    /// Every read of a file is answered with no bytes.
+    EmptyData,
+    /// A reply to a read carries at most this many bytes.
+    ShortReads(usize),
+    /// A read from this offset on is never answered, and nothing after it is.
+    StallReadAt(u64),
+    /// `stat`, `lstat` and listings announce this size for the file at this path.
+    AnnounceSize(Vec<u8>, u64),
+    /// `stat`, `lstat` and listings announce no size for the file at this path.
+    NoSize(Vec<u8>),
     /// `realpath` answers this, whatever was asked.
     Realpath(Vec<u8>),
 }

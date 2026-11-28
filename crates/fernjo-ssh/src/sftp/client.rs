@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use russh_sftp::client::error::Error as ReplyError;
 use russh_sftp::client::{Config, RawSftpSession};
-use russh_sftp::protocol::{File, FileAttributes, SftpHandle, StatusCode};
+use russh_sftp::protocol::{File, FileAttributes, OpenFlags, SftpHandle, StatusCode};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::watch;
 
@@ -318,14 +318,30 @@ impl SftpClient {
         }
     }
 
-    /// Opens a folder in a task of its own: should the caller give up while the reply is under way,
-    /// the task still receives the handle and, as nobody takes it, drops and so closes it.
     pub(super) async fn open_folder(&self, path: &RemotePath) -> Result<OpenHandle, SftpError> {
+        self.open(path, Open::Folder).await
+    }
+
+    /// Opens a file to read it.
+    pub(super) async fn open_file(&self, path: &RemotePath) -> Result<OpenHandle, SftpError> {
+        self.open(path, Open::File(OpenFlags::READ)).await
+    }
+
+    /// Opens something in a task of its own: should the caller give up while the reply is under
+    /// way, the task still receives the handle and, as nobody takes it, drops and so closes it.
+    async fn open(&self, path: &RemotePath, what: Open) -> Result<OpenHandle, SftpError> {
         let client = self.clone();
         let path = path.as_bytes().to_vec();
         let runtime = tokio::runtime::Handle::current();
         tokio::spawn(async move {
-            let reply = client.request(client.inner.raw.opendir(path)).await?;
+            let raw = &client.inner.raw;
+            let reply = match what {
+                Open::Folder => client.request(raw.opendir(path)).await?,
+                Open::File(flags) => {
+                    let attrs = FileAttributes::empty();
+                    client.request(raw.open(path, flags, attrs)).await?
+                }
+            };
             Ok(OpenHandle {
                 client,
                 handle: reply.handle,
@@ -352,6 +368,26 @@ impl SftpClient {
                     Ok(None)
                 }
                 reply => reply.map(|reply| Some(reply.files)),
+            }
+        })
+        .await
+    }
+
+    /// Up to `len` bytes of an open file from `offset`, as the server sent them: it may send
+    /// fewer or, if it misbehaves, none or more. `None` at the end of the file. The request goes
+    /// out when the future is first polled.
+    pub(super) async fn read_at(
+        &self,
+        file: &OpenHandle,
+        offset: u64,
+        len: u32,
+    ) -> Result<Option<Vec<u8>>, SftpError> {
+        self.request(async {
+            match self.inner.raw.read(file.handle.clone(), offset, len).await {
+                Err(ReplyError::Status(status)) if status.status_code == StatusCode::Eof => {
+                    Ok(None)
+                }
+                reply => reply.map(|reply| Some(reply.data)),
             }
         })
         .await
@@ -433,6 +469,12 @@ fn found(reply: Result<FileAttributes, SftpError>) -> Result<Option<Stat>, SftpE
         Err(SftpError::NotFound) => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// What [`SftpClient::open`] opens.
+enum Open {
+    Folder,
+    File(OpenFlags),
 }
 
 /// A handle that is open on the server. Dropping it sends `close` from a task of its own.

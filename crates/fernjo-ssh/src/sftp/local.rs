@@ -45,6 +45,28 @@ impl Platform {
     }
 }
 
+/// Whether the entry `on_disk`, which a file system found when asked for `requested`, goes by
+/// that name: the two differ in letter case at most, on macOS also in Unicode form. Anything else
+/// is another name for it (a Windows 8.3 short name, a wider folding of the file system), under
+/// which the user does not know the entry.
+pub(super) fn same_file_name(requested: &[u8], on_disk: &[u8], platform: Platform) -> bool {
+    folded(requested, platform) == folded(on_disk, platform)
+}
+
+/// Equal for exactly the names that [`same_file_name`] takes for one.
+pub(super) fn folded(name: &[u8], platform: Platform) -> Vec<u8> {
+    let mut folded = Vec::with_capacity(name.len());
+    for chunk in name.utf8_chunks() {
+        let valid = chunk.valid().chars();
+        folded.extend(match platform {
+            Platform::MacOs => lowercase(valid.collect::<String>().nfd()),
+            Platform::Linux | Platform::Windows => lowercase(valid),
+        });
+        folded.extend_from_slice(chunk.invalid());
+    }
+    folded
+}
+
 /// Character by character, so a letter does not depend on its place in the word (Greek sigma).
 fn lowercase(chars: impl Iterator<Item = char>) -> Vec<u8> {
     chars
@@ -288,6 +310,44 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn only_case_and_on_macos_unicode_form_keep_a_name() {
+        for p in ALL {
+            for (requested, on_disk) in [
+                ("report.txt", "report.txt"),
+                ("Report.TXT", "report.txt"),
+                ("ÄPFEL", "äpfel"),
+            ] {
+                assert!(
+                    same_file_name(requested.as_bytes(), on_disk.as_bytes(), p),
+                    "{requested} {p:?}"
+                );
+            }
+            // Short names, wider foldings and ignored characters are other names.
+            for (requested, on_disk) in [
+                ("REPORT~1.TXT", "report-2025-final.txt"),
+                ("HOLIDA~1", "holiday-pictures"),
+                ("stra\u{df}e", "STRASSE"),
+                ("\u{17f}", "s"),
+                ("\u{fb01}le", "file"),
+                ("a\u{200c}b", "ab"),
+                ("a.", "a"),
+                ("a ", "a"),
+            ] {
+                assert!(
+                    !same_file_name(requested.as_bytes(), on_disk.as_bytes(), p),
+                    "{requested} {p:?}"
+                );
+            }
+            assert!(!same_file_name(b"a\xff", b"a\xfe", p), "{p:?}");
+            assert!(same_file_name(b"A\xff", b"a\xff", p), "{p:?}");
+        }
+        let (composed, decomposed) = ("\u{e9}".as_bytes(), "E\u{301}".as_bytes());
+        assert!(same_file_name(composed, decomposed, Platform::MacOs));
+        assert!(!same_file_name(composed, decomposed, Platform::Windows));
+        assert!(!same_file_name(composed, decomposed, Platform::Linux));
     }
 
     #[test]

@@ -7,12 +7,15 @@
 mod channel;
 mod client;
 mod delete;
+mod download;
 mod error;
 mod job;
 mod local;
 mod path;
 mod sever;
+mod target;
 mod walk;
+mod window;
 
 use std::time::Duration;
 
@@ -20,6 +23,7 @@ pub use channel::SftpOpener;
 pub(crate) use channel::{OpenRequests, requests, serve};
 pub use client::{Entry, EntryKind, Listing, SftpClient, Stat};
 pub use delete::delete;
+pub use download::download;
 pub use error::SftpError;
 pub use job::{
     Cancel, Ending, JobHooks, MAX_REPORT_LINES, Outcome, Overwrite, OverwriteQuestion, Progress,
@@ -44,6 +48,12 @@ const MAX_LISTING_ENTRIES: usize = 10_000;
 const MAX_LISTING_NAME_BYTES: usize = 4 * 1024 * 1024;
 /// Replies without an entry, in a row, that end a listing with an error.
 const MAX_EMPTY_REPLIES: u32 = 100;
+/// Bytes of a file that one request asks for or carries.
+const CHUNK_LEN: u32 = 32 * 1024;
+/// Requests of one file that are under way at once.
+const REQUESTS_IN_FLIGHT: usize = 16;
+/// Most bytes a download takes above the size the server announced; without a size, in all.
+const MAX_ABOVE_ANNOUNCED: u64 = 64 * 1024 * 1024;
 
 /// Timeouts and limits of an SFTP client.
 #[derive(Debug, Clone, Copy)]
