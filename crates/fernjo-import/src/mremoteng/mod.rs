@@ -1,4 +1,6 @@
-//! mRemoteNG `confCons.xml` import (format 2.6).
+//! mRemoteNG `confCons.xml` (format 2.6): reading and mapping it for the import (`file`, `map`),
+//! planning an export of the connection tree (`export`) and the value encryption of both
+//! (`crypto`).
 
 pub mod crypto;
 pub mod export;

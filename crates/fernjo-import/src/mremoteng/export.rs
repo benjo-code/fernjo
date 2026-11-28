@@ -300,10 +300,19 @@ impl Text {
         }
     }
 
-    /// A user name, domain or other value that is trimmed, where blank means unset.
+    /// A user name or domain: trimmed, and `None` when blank (unset). What is blank only after
+    /// removing characters is kept, as an empty string: the setting is there, but says nothing.
     fn value(raw: &str) -> Option<Rc<Self>> {
         let raw = raw.trim();
-        (!raw.is_empty()).then(|| Rc::new(Self::new(raw, MAX_IDENTITY_CHARS, false)))
+        (!raw.is_empty()).then(|| {
+            let mut value = Self::new(raw, MAX_IDENTITY_CHARS, false);
+            // removed characters can leave white space at the ends
+            if value.text.trim().len() < value.text.len() {
+                value.text = value.text.trim().to_owned();
+                value.long = value.text.chars().nth(MAX_IDENTITY_CHARS).is_some();
+            }
+            Rc::new(value)
+        })
     }
 }
 
@@ -343,8 +352,12 @@ struct Parent<'a> {
     domain: &'a str,
     resolution: &'a str,
     colors: &'static str,
-    /// Some folder above carries a password.
+    /// Some folder above writes a user name, a domain, a password.
+    username_above: bool,
+    domain_above: bool,
     password_above: bool,
+    /// The credential in effect at the parent has its password in the file.
+    password_in_effect: bool,
 }
 
 impl Parent<'static> {
@@ -354,7 +367,10 @@ impl Parent<'static> {
         domain: "",
         resolution: FIT,
         colors: DEFAULT_COLORS,
+        username_above: false,
+        domain_above: false,
         password_above: false,
+        password_in_effect: false,
     };
 }
 
@@ -638,22 +654,22 @@ impl<'a> Planner<'a> {
             resolution: own.rdp_resolution.is_none() && resolution == parent.resolution,
             colors: own.rdp_color_depth.is_none() && colors == parent.colors,
         };
-        // mRemoteNG can say "empty, not inherited"; fernjo reads that as unset
-        for (what, empty) in [
-            (
-                "username",
-                username.is_empty() && !inherit.username && !parent.username.is_empty(),
-            ),
+        let password_in_effect = match own.credential {
+            Some(_) => password.is_some(),
+            None => parent.password_in_effect,
+        };
+        // fernjo reads an empty value as unset, inherited or not, and then takes the value of
+        // whichever folder above has one
+        for (what, differs) in [
+            ("username", username.is_empty() && parent.username_above),
             (
                 "domain",
-                domain.is_empty() && !inherit.domain && !parent.domain.is_empty(),
+                // fernjo ignores the domain for SSH
+                domain.is_empty() && parent.domain_above && protocol != Some(Protocol::Ssh),
             ),
-            (
-                "password",
-                own.credential.is_some() && password.is_none() && parent.password_above,
-            ),
+            ("password", !password_in_effect && parent.password_above),
         ] {
-            if empty {
+            if differs {
                 self.problem(
                     trail,
                     format!(
@@ -670,7 +686,10 @@ impl<'a> Planner<'a> {
             domain: &domain,
             resolution: &resolution,
             colors,
+            username_above: parent.username_above || !username.is_empty(),
+            domain_above: parent.domain_above || !domain.is_empty(),
             password_above: parent.password_above || password.is_some(),
+            password_in_effect,
         };
         for child in children {
             let (planned, under) =

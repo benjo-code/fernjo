@@ -7,8 +7,13 @@ use fernjo_import::mremoteng::export::{
     MIN_MASTER_PASSWORD_CHARS, check_master, plan, referenced_credentials,
 };
 use fernjo_import::mremoteng::file::Inherit;
+use fernjo_import::mremoteng::{
+    Clipped, PlannedEntry, RawDocument, RawKind, RawNode, plan as import_plan,
+};
 use fernjo_import::report::ReportLine;
+use fernjo_vault::Secret;
 use secrecy::{ExposeSecret, SecretString};
+use zeroize::Zeroizing;
 
 const SENTINEL: &str = "SENTINEL-export-password-5e1f";
 
@@ -1074,4 +1079,371 @@ fn every_error_has_its_code() {
         assert_eq!(error.code(), code);
         assert!(!error.to_string().is_empty());
     }
+}
+
+/// The `(path, what)` of every "has no ... here" line.
+fn gaps(p: &ExportPlan) -> Vec<(&str, &str)> {
+    p.report
+        .problems
+        .iter()
+        .filter_map(|l| {
+            let what = ["username", "domain", "password"]
+                .into_iter()
+                .find(|what| l.text == empty_here(what))?;
+            Some((l.path.as_str(), what))
+        })
+        .collect()
+}
+
+#[test]
+fn every_node_below_a_password_gap_is_reported() {
+    let (written, key, own) = (id(), id(), id());
+    let creds = vault([
+        (written, password_entry(None, None, "pw")),
+        (key, key_entry(None)),
+        (own, password_entry(None, None, "pw2")),
+    ]);
+    let p = run(
+        vec![folder(
+            "a",
+            cred(written),
+            vec![
+                folder(
+                    "b",
+                    cred(key),
+                    vec![
+                        ssh("c", none()),
+                        folder("d", none(), vec![rdp("e", none())]),
+                        // a password of its own ends the gap, for it and below it
+                        folder("f", cred(own), vec![ssh("g", none())]),
+                    ],
+                ),
+                ssh("beside", none()),
+            ],
+        )],
+        Some(&creds),
+    );
+    assert_eq!(
+        gaps(&p),
+        [
+            ("a / b", "password"),
+            ("a / b / c", "password"),
+            ("a / b / d", "password"),
+            ("a / b / d / e", "password"),
+        ]
+    );
+}
+
+#[test]
+fn every_node_below_a_username_or_domain_gap_is_reported() {
+    let (written, bare) = (id(), id());
+    let creds = vault([
+        (written, password_entry(Some("x"), Some("CORP"), "pw")),
+        (bare, password_entry(None, None, "pw2")),
+    ]);
+    // b's own entry has neither value, and nothing in the tree sets one
+    let p = run(
+        vec![folder(
+            "a",
+            cred(written),
+            vec![folder(
+                "b",
+                cred(bare),
+                vec![
+                    rdp("c", none()),
+                    // fernjo ignores the domain for SSH, so only the user name differs
+                    ssh("s", none()),
+                    folder("d", user("own"), vec![rdp("e", none())]),
+                ],
+            )],
+        )],
+        Some(&creds),
+    );
+    assert_eq!(
+        gaps(&p),
+        [
+            ("a / b", "username"),
+            ("a / b", "domain"),
+            ("a / b / c", "username"),
+            ("a / b / c", "domain"),
+            ("a / b / s", "username"),
+            ("a / b / d", "domain"),
+            ("a / b / d / e", "domain"),
+        ]
+    );
+}
+
+#[test]
+fn a_value_further_down_ends_the_gap_and_a_blank_one_opens_it_again() {
+    let mut top = user("x");
+    top.domain = Some("CORP".to_owned());
+    let mut blank = user(" ");
+    blank.domain = Some(String::new());
+    let mut own = user("own");
+    own.domain = Some("OWN".to_owned());
+    let p = run(
+        vec![folder(
+            "a",
+            top,
+            vec![folder(
+                "b",
+                blank.clone(),
+                vec![
+                    rdp("unset", none()),
+                    folder("c", own, vec![rdp("d", none()), rdp("e", blank.clone())]),
+                    // blank below an already empty folder: the value two levels up still counts
+                    rdp("f", blank),
+                ],
+            )],
+        )],
+        None,
+    );
+    let expected: Vec<(&str, &str)> = ["a / b", "a / b / unset", "a / b / c / e", "a / b / f"]
+        .into_iter()
+        .flat_map(|path| [(path, "username"), (path, "domain")])
+        .collect();
+    assert_eq!(gaps(&p), expected);
+}
+
+#[test]
+fn a_key_folders_username_is_missing_on_rdp_connections_at_any_depth() {
+    let key = id();
+    let creds = vault([(key, key_entry(Some("deploy")))]);
+    let p = run(
+        vec![folder(
+            "f",
+            cred(key),
+            vec![folder(
+                "sub",
+                none(),
+                vec![rdp("r", none()), ssh("s", none())],
+            )],
+        )],
+        Some(&creds),
+    );
+    assert_eq!(gaps(&p), [("f / sub / r", "username")]);
+}
+
+#[test]
+fn a_value_that_cleans_to_blank_is_written_empty() {
+    let p = run(
+        vec![folder("f", user("x"), vec![ssh("c", user("\u{1} \u{1}"))])],
+        None,
+    );
+    assert_eq!(p.nodes[0].children[0].username, "");
+    assert_eq!(gaps(&p), [("f / c", "username")]);
+}
+
+#[test]
+fn nothing_above_a_chosen_folder_opens_a_gap() {
+    let (written, key) = (id(), id());
+    let creds = vault([
+        (written, password_entry(Some("x"), Some("CORP"), "pw")),
+        (key, key_entry(None)),
+    ]);
+    let chosen = folder("b", cred(key), vec![rdp("c", none())]);
+    let chosen_id = chosen.id;
+    let tree = Tree::from_children(vec![folder("a", cred(written), vec![chosen])]);
+    let p = plan(&tree, Some(chosen_id), Some(&creds)).unwrap();
+    assert!(p.report.problems.is_empty());
+    // the whole tree has the folder above in the file: three gaps on both nodes below it
+    let whole = plan(&tree, None, Some(&creds)).unwrap();
+    assert_eq!(gaps(&whole).len(), 6);
+}
+
+#[test]
+fn without_passwords_only_tree_values_open_a_gap() {
+    let (written, key) = (id(), id());
+    let p = run(
+        vec![
+            folder(
+                "a",
+                cred(written),
+                vec![folder("b", cred(key), vec![rdp("c", none())])],
+            ),
+            folder(
+                "g",
+                user("x"),
+                vec![folder("p", user(""), vec![ssh("c", none())])],
+            ),
+        ],
+        None,
+    );
+    assert_eq!(gaps(&p), [("g / p", "username"), ("g / p / c", "username")]);
+}
+
+/// The planned node as the importer reads it from the file the writer will produce.
+fn raw(n: &ExportNode) -> RawNode {
+    RawNode {
+        kind: if n.is_folder {
+            RawKind::Container
+        } else {
+            RawKind::Connection
+        },
+        name: n.name.clone(),
+        description: n.description.clone(),
+        hostname: n.hostname.clone(),
+        protocol: match n.protocol {
+            Protocol::Ssh => "SSH2",
+            Protocol::Rdp => "RDP",
+        }
+        .to_owned(),
+        port: Some(u32::from(n.port)),
+        port_invalid: None,
+        username: n.username.clone(),
+        domain: n.domain.clone(),
+        password: password(n).map(|p| Zeroizing::new(p.to_owned())),
+        password_error: false,
+        inherit: n.inherit,
+        putty_session: String::new(),
+        resolution: n.resolution.clone(),
+        colors: n.colors.to_owned(),
+        clipped: Clipped::default(),
+        children: n.children.iter().map(raw).collect(),
+    }
+}
+
+/// The import of a planned export, to compare node by node.
+struct Reimport<'a> {
+    entries: &'a [PlannedEntry],
+    /// `(path, what)` of every value fernjo reads differently from what the file says.
+    differing: Vec<(String, &'static str)>,
+}
+
+impl<'a> Reimport<'a> {
+    /// Compares what each node says in the file with what fernjo makes of it after importing
+    /// that file (as when connecting: the credential's domain wins, its username fills in).
+    /// `in_effect` is the password of the credential in effect above, which only a node that
+    /// does not inherit its password changes.
+    fn compare<'n>(
+        &mut self,
+        written: &[ExportNode],
+        imported: &'n [Node],
+        in_effect: Option<&str>,
+        ancestors: &mut Vec<&'n Node>,
+        above: &str,
+    ) {
+        assert_eq!(written.len(), imported.len());
+        for (w, node) in written.iter().zip(imported) {
+            let path = format!("{above}{}", w.name);
+            let in_effect = if w.inherit.password {
+                in_effect
+            } else {
+                password(w)
+            };
+            let r = resolve(ancestors, node);
+            let entry: Option<&'a PlannedEntry> = r
+                .credential
+                .effective
+                .and_then(|id| self.entries.iter().find(|e| e.id == id));
+            let username = r
+                .username
+                .effective
+                .or_else(|| entry.and_then(|e| e.entry.username.clone()));
+            let domain = entry
+                .and_then(|e| e.entry.domain.clone())
+                .or(r.domain.effective);
+            let read = entry.map(|e| match &e.entry.secret {
+                Secret::Password { password } => password.expose_secret(),
+                Secret::PrivateKey { .. } => panic!("the importer makes no keys"),
+            });
+            if username.unwrap_or_default() != w.username {
+                self.differing.push((path.clone(), "username"));
+            }
+            // fernjo ignores the domain for SSH. Only empty values are compared here: a domain
+            // that is written can be read differently too (the importer also puts a folder's
+            // domain on its credential, which then wins below it), which these lines are not
+            // about.
+            let ssh = !w.is_folder && w.protocol == Protocol::Ssh;
+            if !ssh && w.domain.is_empty() && domain.is_some() {
+                self.differing.push((path.clone(), "domain"));
+            }
+            if read != in_effect {
+                self.differing.push((path.clone(), "password"));
+            }
+            if let NodeKind::Folder { children } = &node.kind {
+                ancestors.push(node);
+                let above = format!("{path} / ");
+                self.compare(&w.children, children, in_effect, ancestors, &above);
+                ancestors.pop();
+            }
+        }
+    }
+}
+
+#[test]
+fn the_lines_name_exactly_the_nodes_the_importer_reads_differently() {
+    let ids: [CredentialId; 6] = std::array::from_fn(|_| id());
+    let [full, bare, key, bare_key, empty, gone] = ids;
+    let creds = vault([
+        (full, password_entry(Some("pu"), Some("PD"), "pw-full")),
+        (bare, password_entry(None, None, "pw-bare")),
+        (key, key_entry(Some("ku"))),
+        (bare_key, key_entry(None)),
+        (empty, password_entry(Some("eu"), Some("ED"), "")),
+    ]);
+    let domain = |value: &str| Settings {
+        domain: Some(value.to_owned()),
+        ..none()
+    };
+    let variants = [
+        none(),
+        cred(full),
+        cred(bare),
+        cred(key),
+        cred(bare_key),
+        cred(empty),
+        cred(gone),
+        user("own"),
+        user(" "),
+        domain("OWN"),
+        domain(" "),
+    ];
+    let mut reported = 0;
+    for top in &variants {
+        for middle in &variants {
+            for leaf in &variants {
+                let tree = vec![folder(
+                    "t",
+                    top.clone(),
+                    vec![folder(
+                        "m",
+                        middle.clone(),
+                        vec![
+                            rdp("r", leaf.clone()),
+                            ssh("s", leaf.clone()),
+                            folder("f", leaf.clone(), vec![rdp("below", none())]),
+                        ],
+                    )],
+                )];
+                for credentials in [Some(&creds), None] {
+                    let p = run(tree.clone(), credentials);
+                    let document = RawDocument {
+                        nodes: p.nodes.iter().map(raw).collect(),
+                    };
+                    let imported = import_plan(&document, "2026-11-28", &[]);
+                    let NodeKind::Folder { children } = &imported.folder.kind else {
+                        panic!("the import is a folder");
+                    };
+                    let mut reimport = Reimport {
+                        entries: &imported.entries,
+                        differing: Vec::new(),
+                    };
+                    reimport.compare(&p.nodes, children, None, &mut Vec::new(), "");
+                    let lines: Vec<(String, &str)> = gaps(&p)
+                        .into_iter()
+                        .map(|(path, what)| (path.to_owned(), what))
+                        .collect();
+                    assert_eq!(
+                        lines,
+                        reimport.differing,
+                        "top {top:?}, middle {middle:?}, leaf {leaf:?}, passwords {}",
+                        credentials.is_some()
+                    );
+                    reported += lines.len();
+                }
+            }
+        }
+    }
+    assert!(reported > 1000, "{reported}");
 }
