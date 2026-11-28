@@ -1,11 +1,14 @@
+mod export_support;
+
+use export_support::*;
 use fernjo_core::{
     CredentialId, Node, NodeId, NodeKind, Protocol, RdpResolution, Settings, Tree, is_valid_domain,
     resolve,
 };
 use fernjo_import::mremoteng::export::{
-    CredentialSecret, DEFAULT_KEY_ITERATIONS, EXPORT_ITERATIONS, ExportCredential,
-    ExportCredentials, ExportError, ExportNode, ExportPlan, MAX_EXPORT_DEPTH, MAX_EXPORT_PASSWORDS,
-    MIN_MASTER_PASSWORD_CHARS, check_master, plan, referenced_credentials,
+    DEFAULT_KEY_ITERATIONS, EXPORT_ITERATIONS, ExportCredentials, ExportError, ExportNode,
+    ExportPlan, MAX_EXPORT_DEPTH, MAX_EXPORT_PASSWORDS, MIN_MASTER_PASSWORD_CHARS, check_master,
+    plan, referenced_credentials,
 };
 use fernjo_import::mremoteng::file::Inherit;
 use fernjo_import::mremoteng::{
@@ -18,99 +21,12 @@ use zeroize::Zeroizing;
 
 const SENTINEL: &str = "SENTINEL-export-password-5e1f";
 
-fn node(name: &str, settings: Settings, kind: NodeKind) -> Node {
-    Node {
-        id: NodeId::new_v4(),
-        name: name.to_owned(),
-        description: String::new(),
-        settings,
-        kind,
-    }
-}
-
-fn folder(name: &str, settings: Settings, children: Vec<Node>) -> Node {
-    node(name, settings, NodeKind::Folder { children })
-}
-
-fn connection(name: &str, protocol: Protocol, settings: Settings) -> Node {
-    let host = "host.example".to_owned();
-    node(name, settings, NodeKind::Connection { protocol, host })
-}
-
-fn ssh(name: &str, settings: Settings) -> Node {
-    connection(name, Protocol::Ssh, settings)
-}
-
-fn rdp(name: &str, settings: Settings) -> Node {
-    connection(name, Protocol::Rdp, settings)
-}
-
-fn none() -> Settings {
-    Settings::default()
-}
-
-fn user(name: &str) -> Settings {
-    Settings {
-        username: Some(name.to_owned()),
-        ..none()
-    }
-}
-
-fn port(port: u16) -> Settings {
-    Settings {
-        port: Some(port),
-        ..none()
-    }
-}
-
-fn cred(id: CredentialId) -> Settings {
-    Settings {
-        credential: Some(id),
-        ..none()
-    }
-}
-
-fn size(width: u16, height: u16) -> Settings {
-    Settings {
-        rdp_resolution: Some(RdpResolution::Fixed { width, height }),
-        ..none()
-    }
-}
-
-fn password_entry(user: Option<&str>, domain: Option<&str>, password: &str) -> ExportCredential {
-    ExportCredential {
-        username: user.map(str::to_owned),
-        domain: domain.map(str::to_owned),
-        secret: CredentialSecret::Password(SecretString::from(password.to_owned())),
-    }
-}
-
-fn key_entry(user: Option<&str>) -> ExportCredential {
-    ExportCredential {
-        username: user.map(str::to_owned),
-        domain: Some("KEYDOMAIN".to_owned()),
-        secret: CredentialSecret::PrivateKey,
-    }
-}
-
-fn vault<const N: usize>(entries: [(CredentialId, ExportCredential); N]) -> ExportCredentials {
-    entries.into_iter().collect()
-}
-
-fn id() -> CredentialId {
-    CredentialId::new_v4()
-}
-
 fn run(nodes: Vec<Node>, credentials: Option<&ExportCredentials>) -> ExportPlan {
     plan(&Tree::from_children(nodes), None, credentials).unwrap()
 }
 
 fn refused(nodes: Vec<Node>, credentials: Option<&ExportCredentials>) -> ExportError {
     plan(&Tree::from_children(nodes), None, credentials).unwrap_err()
-}
-
-fn password(n: &ExportNode) -> Option<&str> {
-    n.password.as_ref().map(|p| p.expose_secret())
 }
 
 fn lines(list: &[ReportLine]) -> Vec<(&str, &str)> {
@@ -130,12 +46,6 @@ const ALL_BUT_PASSWORD: Inherit = Inherit {
 
 const LEFT_OUT: &str =
     "its credential is not in the file; a username or domain stored only there is missing";
-
-fn empty_here(what: &str) -> String {
-    format!(
-        "has no {what} here but its folder has one; fernjo would take the folder's value when importing it"
-    )
-}
 
 fn too_long(field: &str) -> String {
     format!(
@@ -784,15 +694,6 @@ fn keepalive_and_clipboard_settings_are_reported() {
             ),
         ]
     );
-}
-
-/// Folders at levels `1..level` and a connection at `level`.
-fn chain(level: usize) -> Node {
-    let mut n = ssh("leaf", none());
-    for _ in 1..level {
-        n = folder("f", none(), vec![n]);
-    }
-    n
 }
 
 #[test]
