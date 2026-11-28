@@ -147,6 +147,11 @@
       "date": "2026-11-28",
       "context": "M15 checks against mRemoteNG",
       "text": "The owner asked Claude to run the manual M15 check, and the milestone is closed on that run (see the criterion for what it covered; a Windows RDP host was not tried). The run found that mRemoteNG takes a file password with one byte per character, not as UTF-8, so passwords with non-ASCII characters failed in both directions. Fixed in the same milestone (`DECISIONS.md` “M15: the bytes of an mRemoteNG file password”). New limit: the export refuses a master password with a character above U+00FF, such as the euro sign. This corrects the assumption of the two entries above about the old fixtures."
+    },
+    {
+      "date": "2026-11-28",
+      "context": "M16 design",
+      "text": "The task “SFTP subsystem channel … with the same flow control and input budget as the terminal” changes: the terminal’s acknowledgement-based flow control and input budget are not used for transfers, because file bytes never reach the webview. Transfers are bounded by limits of their own (one running and 100 waiting jobs per session, a fixed number of requests in flight, caps on listings and job walks). Legacy SCP is not added: the owner chose SFTP only, which is also what OpenSSH’s `scp` has used by default since version 9.0. See the [design](superpowers/specs/2026-11-28-m16-sftp-design.md)."
     }
   ],
   "subprojects": [
@@ -734,11 +739,12 @@
         {
           "id": "16",
           "title": "SFTP file browser",
-          "status": "open",
+          "status": "planned",
+          "plan": "superpowers/plans/2026-11-28-milestone-16-sftp.md",
           "prerequisites": ["12"],
           "goal": "An open SSH tab can show the remote files next to the terminal, and the owner can download, upload, rename, delete and create folders without leaving fernjo.",
           "tasks": [
-            { "text": "Create spec `Docs/superpowers/specs/<date>-m16-sftp-design.md` through brainstorming: the SFTP library (an existing crate such as `russh-sftp` against a minimal own client, judged by its maintenance, licence in `cargo deny`, and how much server-controlled memory it buffers), where the panel sits in the tab, how local paths enter the app, which operations are in scope, and the limits", "done": false },
+            { "text": "Create spec `Docs/superpowers/specs/<date>-m16-sftp-design.md` through brainstorming: the SFTP library (an existing crate such as `russh-sftp` against a minimal own client, judged by its maintenance, licence in `cargo deny`, and how much server-controlled memory it buffers), where the panel sits in the tab, how local paths enter the app, which operations are in scope, and the limits", "done": true },
             { "text": "SFTP subsystem channel on the existing SSH connection in `fernjo-ssh`, owned by the session manager with the same flow control and input budget as the terminal; closing the tab or losing the connection stops every transfer", "done": false },
             { "text": "Operations: list, download (file and folder), upload (file and folder), rename, delete, create folder, with progress and cancel; one transfer queue per session, a limit on concurrent transfers, no resume and no sync in this milestone", "done": false },
             { "text": "Local paths never come from the webview as free text: downloads go to a folder chosen in a native dialog, uploads come from a native dialog or a Tauri file drop, and Rust remembers what was chosen; remote names from the server are untrusted (names with `..`, separators, drive letters, control characters, reserved Windows names or an over-long name cannot write outside the chosen folder; symbolic links are not followed on download; an overwrite asks first)", "done": false },
