@@ -1802,6 +1802,7 @@ dependencies = [
  "base64 0.23.1",
  "fernjo-core",
  "fernjo-vault",
+ "getrandom 0.4.3",
  "pbkdf2",
  "roxmltree",
  "secrecy",

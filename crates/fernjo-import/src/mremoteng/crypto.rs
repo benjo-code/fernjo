@@ -1,4 +1,4 @@
-//! mRemoteNG AES-GCM secret decryption.
+//! mRemoteNG AES-GCM secret decryption and encryption.
 //!
 //! Layout: `base64(salt[16] || nonce[16] || ciphertext || tag[16])`. AES-256-GCM with a 16-byte nonce,
 //! the salt as associated data; key = PBKDF2-HMAC-SHA1 over the UTF-8 password bytes (32 bytes).
@@ -14,6 +14,8 @@ use sha1::Sha1;
 use zeroize::Zeroizing;
 
 pub const DEFAULT_KEY: &str = "mR3m";
+/// The plaintext of the root's `Protected` attribute when the key is right.
+pub const PROTECTED_PLAINTEXT: &str = "ThisIsNotProtected";
 pub const MIN_ITERATIONS: u32 = 1000;
 pub const MAX_ITERATIONS: u32 = 1_000_000;
 
@@ -29,6 +31,63 @@ pub enum CryptoError {
     TooShort,
     #[error("authentication failed")]
     Authentication,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum EncryptError {
+    #[error("iteration count out of range")]
+    Iterations,
+    #[error("no random source")]
+    Random,
+    #[error("encryption failed")]
+    Cipher,
+}
+
+/// PBKDF2-HMAC-SHA1 over the UTF-8 password bytes: the AES-256 key of one value.
+fn derive_key(key: &SecretString, salt: &[u8], iterations: u32) -> Zeroizing<[u8; 32]> {
+    let mut derived = Zeroizing::new([0u8; 32]);
+    pbkdf2::pbkdf2_hmac::<Sha1>(
+        key.expose_secret().as_bytes(),
+        salt,
+        iterations,
+        derived.as_mut(),
+    );
+    derived
+}
+
+/// Encrypts one value the mRemoteNG way, with a fresh random salt and nonce. Iteration counts
+/// that `decrypt` refuses are refused here too, so every value written can be read again.
+pub fn encrypt(
+    plaintext: &str,
+    key: &SecretString,
+    iterations: u32,
+) -> Result<String, EncryptError> {
+    if !(MIN_ITERATIONS..=MAX_ITERATIONS).contains(&iterations) {
+        return Err(EncryptError::Iterations);
+    }
+    let mut salt = [0u8; SALT_LEN];
+    getrandom::fill(&mut salt).map_err(|_| EncryptError::Random)?;
+    let mut nonce = [0u8; NONCE_LEN];
+    getrandom::fill(&mut nonce).map_err(|_| EncryptError::Random)?;
+
+    let derived = derive_key(key, &salt, iterations);
+    let cipher = AesGcm::<Aes256, U16>::new_from_slice(derived.as_ref())
+        .map_err(|_| EncryptError::Cipher)?;
+    let sealed = cipher
+        .encrypt(
+            (&nonce).into(),
+            Payload {
+                msg: plaintext.as_bytes(),
+                aad: &salt,
+            },
+        )
+        .map_err(|_| EncryptError::Cipher)?;
+
+    let mut raw = Vec::with_capacity(SALT_LEN + NONCE_LEN + sealed.len());
+    raw.extend_from_slice(&salt);
+    raw.extend_from_slice(&nonce);
+    raw.extend_from_slice(&sealed);
+    Ok(STANDARD.encode(raw))
 }
 
 /// Decrypts one mRemoteNG secret. Iteration counts outside `MIN_ITERATIONS..=MAX_ITERATIONS` are
@@ -53,14 +112,7 @@ pub fn decrypt(
     let (salt, rest) = raw.split_at(SALT_LEN);
     let (nonce, ciphertext) = rest.split_at(NONCE_LEN);
 
-    let mut derived = Zeroizing::new([0u8; 32]);
-    pbkdf2::pbkdf2_hmac::<Sha1>(
-        key.expose_secret().as_bytes(),
-        salt,
-        iterations,
-        derived.as_mut(),
-    );
-
+    let derived = derive_key(key, salt, iterations);
     let cipher = AesGcm::<Aes256, U16>::new_from_slice(derived.as_ref())
         .map_err(|_| CryptoError::Authentication)?;
     let plain = cipher
@@ -154,6 +206,35 @@ mod tests {
             decrypt("not base64 !!!", &key("mR3m"), 1000).unwrap_err(),
             CryptoError::BadBase64
         );
+    }
+
+    #[test]
+    fn encrypt_round_trips_through_decrypt() {
+        let k = key("pässwörd-密码-🔑");
+        let c = encrypt("Grüße 🔐", &k, 10_000).unwrap();
+        assert_eq!(*decrypt(&c, &k, 10_000).unwrap(), "Grüße 🔐");
+    }
+
+    #[test]
+    fn every_value_gets_its_own_salt_and_nonce() {
+        let k = key("mR3m");
+        let (a, b) = (
+            encrypt("x", &k, 1000).unwrap(),
+            encrypt("x", &k, 1000).unwrap(),
+        );
+        let (a, b) = (STANDARD.decode(a).unwrap(), STANDARD.decode(b).unwrap());
+        assert_ne!(a[..16], b[..16]);
+        assert_ne!(a[16..32], b[16..32]);
+    }
+
+    #[test]
+    fn encrypt_refuses_iterations_the_reader_refuses() {
+        for it in [999, 1_000_001] {
+            assert_eq!(
+                encrypt("x", &key("mR3m"), it).unwrap_err(),
+                EncryptError::Iterations
+            );
+        }
     }
 
     #[test]
