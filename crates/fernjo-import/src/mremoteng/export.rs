@@ -16,6 +16,7 @@ use fernjo_core::{
 };
 use secrecy::{ExposeSecret, SecretString};
 
+use super::crypto::usable_password;
 use super::file::{
     Inherit, MAX_DEPTH, MAX_DESCRIPTION_CHARS, MAX_FILE_BYTES, MAX_HOST_CHARS, MAX_IDENTITY_CHARS,
     MAX_NAME_CHARS, MAX_PASSWORD_CHARS, MAX_PBKDF2_ITERATIONS,
@@ -136,6 +137,10 @@ pub enum ExportError {
     TooLarge,
     #[error("the master password needs at least {MIN_MASTER_PASSWORD_CHARS} characters")]
     MasterPasswordTooShort,
+    #[error(
+        "mRemoteNG cannot use a character of this master password (such as €); use letters like a, ä or ß, digits and punctuation"
+    )]
+    MasterPasswordCharacter,
     #[error("exporting passwords needs a master password")]
     MasterPasswordMissing,
     #[error("the file could not be encrypted")]
@@ -151,6 +156,7 @@ impl ExportError {
             Self::TooManyPasswords(_) => "export_too_many_passwords",
             Self::TooLarge => "export_too_large",
             Self::MasterPasswordTooShort => "master_password_too_short",
+            Self::MasterPasswordCharacter => "master_password_unsupported_character",
             Self::MasterPasswordMissing => "export_master_password_missing",
             Self::Encryption => "export_failed",
         }
@@ -160,10 +166,13 @@ impl ExportError {
 /// Checks the master password as typed (no trimming, no normalisation).
 ///
 /// # Errors
-/// `MasterPasswordTooShort`.
+/// `MasterPasswordTooShort`, or `MasterPasswordCharacter` for a character mRemoteNG cannot use.
 pub fn check_master(password: &SecretString) -> Result<(), ExportError> {
     if password.expose_secret().chars().count() < MIN_MASTER_PASSWORD_CHARS {
         return Err(ExportError::MasterPasswordTooShort);
+    }
+    if !usable_password(password) {
+        return Err(ExportError::MasterPasswordCharacter);
     }
     Ok(())
 }

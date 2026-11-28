@@ -1,0 +1,26 @@
+[
+  {
+    "password": "plain-ascii-password",
+    "iterations": 1000,
+    "plaintext": "ThisIsProtected",
+    "secret": "sPYEOm6K3H7N6nNjdCED54I34COWKUTERlUfTMqPIV0NQf5HBghDDvDVHGqSCvFZvV0d8Opc6kFrpu8vvljj"
+  },
+  {
+    "password": "Prüfung-Schlüssel-ß",
+    "iterations": 1000,
+    "plaintext": "ThisIsProtected",
+    "secret": "LAW1B7cqGn1lOeTAoR7uM3ZsXpgMAlJ0iCEoWWC5M2xrSrB1UTsTmEbJytxnryo9t/5oUmu2Wvg5EknPqH1Y"
+  },
+  {
+    "password": " ¡¢£¤¥¦§¨©ª«¬­®¯°±²³´µ¶·¸¹º»¼½¾¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿ",
+    "iterations": 10000,
+    "plaintext": "Grüße, 世界 – 🔐",
+    "secret": "gTYGwcMf9xOBmwjPJeOV6I6cdMM943JtO2e9RDAGqNAEzh/rWWjqaU613vI13XAA/vh0Cm7BRodbtV4Qk1AgRBqU5uLwNKzT"
+  },
+  {
+    "password": "control--ÿ",
+    "iterations": 5000,
+    "plaintext": "p@ss<&>\"'\\",
+    "secret": "6RatUgWhKRhA3evqGHfGY4kXgLobsW+7HKwKvYtaVbbecOQr01NMq1nBn3TxWMmFhLoszp4CDRz64g=="
+  }
+]

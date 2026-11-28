@@ -206,7 +206,8 @@ const fn min_node_bytes() -> usize {
 ///
 /// # Errors
 /// `MasterPasswordMissing` (a plan with passwords and no master password),
-/// `MasterPasswordTooShort`, `TooLarge` (more than the reader takes) or `Encryption`.
+/// `MasterPasswordTooShort`, `MasterPasswordCharacter`, `TooLarge` (more than the reader takes)
+/// or `Encryption`.
 pub fn write(plan: &ExportPlan, master: Option<&SecretString>) -> Result<Vec<u8>, ExportError> {
     match master {
         Some(master) => check_master(master)?,

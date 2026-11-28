@@ -6,7 +6,9 @@ use export_support::*;
 use fernjo_core::{Node, NodeId, NodeKind, Protocol, Settings, Tree};
 use fernjo_import::error::ImportError;
 use fernjo_import::mremoteng::crypto::decrypt;
-use fernjo_import::mremoteng::export::{ExportCredentials, ExportError, ExportPlan, plan};
+use fernjo_import::mremoteng::export::{
+    ExportCredentials, ExportError, ExportPlan, check_master, plan,
+};
 use fernjo_import::mremoteng::file::{MAX_FILE_BYTES, MAX_NAME_CHARS};
 use fernjo_import::mremoteng::write::{MIN_NODE_BYTES, write};
 use fernjo_import::mremoteng::{RawDocument, read};
@@ -297,6 +299,27 @@ fn a_master_password_needs_12_characters() {
     let master = secret(&"ü".repeat(12));
     let bytes = write(&small(true), Some(&master)).unwrap();
     assert!(read(&bytes, Some(&master)).is_ok());
+}
+
+#[test]
+fn a_master_password_mremoteng_cannot_use_is_refused() {
+    // a euro sign, Chinese characters, and an umlaut typed as two characters
+    for typed in [
+        "twelve chars \u{20ac}",
+        "\u{5bc6}\u{7801}\u{5bc6}\u{7801}\u{5bc6}\u{7801}\u{5bc6}\u{7801}\u{5bc6}\u{7801}\u{5bc6}\u{7801}",
+        "decomposed u\u{308} here",
+    ] {
+        for p in [small(true), small(false)] {
+            let err = write(&p, Some(&secret(typed))).unwrap_err();
+            assert_eq!(err.code(), "master_password_unsupported_character");
+        }
+        assert_eq!(
+            check_master(&secret(typed)).unwrap_err().code(),
+            "master_password_unsupported_character"
+        );
+    }
+    // everything up to U+00FF stays allowed
+    check_master(&secret("Pr\u{fc}fung \u{a7}\u{b0}\u{df} \u{a0}\u{ff}")).unwrap();
 }
 
 #[test]

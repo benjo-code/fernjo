@@ -34,7 +34,11 @@
   /** Counted in code points, as Rust counts them. */
   const MIN_MASTER_PASSWORD = 12;
   /** Errors that show under the password field of their form, not at the top. */
-  const FIELD_ERRORS = new Set(["password_too_short", "master_password_too_short"]);
+  const FIELD_ERRORS = new Set([
+    "password_too_short",
+    "master_password_too_short",
+    "master_password_unsupported_character",
+  ]);
 
   let dialog = $state<HTMLElement>();
   let secretField: PasswordField | undefined = $state();
@@ -580,7 +584,8 @@
               id="mremoteng-password"
               label="Master password"
               bind:value={mremotengPassword}
-              error={fieldError("master_password_too_short")}
+              error={fieldError("master_password_too_short") ??
+                fieldError("master_password_unsupported_character")}
             />
             <PasswordField
               id="mremoteng-repeat"

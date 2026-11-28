@@ -41,6 +41,8 @@ From the loader of mRemoteNG at tag `v1.76.20` (read, not run; the writer side w
 - No length limits were found in the loader.
 - Encrypted values: `base64(salt[16] || nonce[16] || ciphertext || tag[16])`, AES-256-GCM with the salt as associated data, key = PBKDF2-HMAC-SHA1 over the UTF-8 password with the root's `KdfIterations` (as `mremoteng/crypto.rs` decrypts it).
 
+  **Corrected after the first run against mRemoteNG** (2026-11-28): the password is taken with one byte per character, not as UTF-8, and a character above U+00FF cannot be used. The export refuses such a master password. See `Docs/DECISIONS.md` "M15: the bytes of an mRemoteNG file password".
+
 ## Approaches
 
 **What can be exported.** A: always the whole tree (simplest, but handing it over hands over everything). B: the whole tree or one folder (small extra work). **(owner)** chose B.
