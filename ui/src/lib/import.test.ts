@@ -23,6 +23,7 @@ const held = (store: ImportStore) =>
     preview: store.preview,
     result: store.result,
     exportResult: store.exportResult,
+    mremotengResult: store.mremotengResult,
     error: store.error,
     own: Object.getOwnPropertyNames(store).map((k) => (store as never)[k]),
   });
@@ -149,6 +150,40 @@ describe("ImportStore", () => {
     await c.store.exportBackup("s3cret-pw");
     expect(c.store.step).toBe("idle");
     expect(c.store.exportResult).toBeNull();
+  });
+
+  test("export_mremoteng_passes_scope_and_password_once", async () => {
+    const written = { fileName: "m.xml", report: report() };
+    const { store, calls } = setup({ exportMremoteng: async () => written });
+    await store.exportMremoteng("f1", "pw-123456789");
+    expect(calls.exportMremoteng).toEqual([["f1", "pw-123456789"]]);
+    expect(store.step).toBe("done");
+    expect(store.mremotengResult).toEqual(written);
+    expect(store.exportResult).toBeNull();
+    expect(held(store)).not.toContain("pw-123456789");
+    store.reset();
+    expect(store.mremotengResult).toBeNull();
+
+    const cancelled = setup({ exportMremoteng: async () => null });
+    await cancelled.store.exportMremoteng(null, null);
+    expect(cancelled.store.step).toBe("idle");
+    expect(cancelled.store.mremotengResult).toBeNull();
+
+    const failing = setup({
+      exportMremoteng: async () => {
+        throw apiError("export_too_large", "too large");
+      },
+    });
+    await failing.store.exportMremoteng(null, "pw-123456789");
+    expect(failing.store.step).toBe("error");
+    expect(failing.store.error?.code).toBe("export_too_large");
+    expect(held(failing.store)).not.toContain("pw-123456789");
+
+    const pending = setup();
+    await pending.store.start("mremoteng");
+    await pending.store.exportMremoteng(null, null);
+    expect(pending.calls.exportMremoteng).toHaveLength(0);
+    expect(pending.store.step).toBe("preview");
   });
 
   test("submit_secret_keeps_no_copy", async () => {

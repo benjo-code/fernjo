@@ -96,6 +96,7 @@ export const tauriApi: Api = {
   importCancel: () => call("import_cancel"),
   exportConnections: () => call("export_connections"),
   exportBackup: (password) => call("export_backup", { password }),
+  exportMremoteng: (folderId, password) => call("export_mremoteng", { folderId, password }),
   syncStatus: () => call("sync_status"),
   syncSetup: (url, secret, caPem, deviceName) =>
     call("sync_setup", { url, secret, caPem, deviceName }),

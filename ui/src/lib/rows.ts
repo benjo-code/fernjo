@@ -63,6 +63,21 @@ export function findNode(children: TreeNode[], id: string): TreeNode | undefined
   return undefined;
 }
 
+/** Every folder in tree order with its path (the names from the top, joined with ` / `). */
+export function folderPaths(children: TreeNode[]): { id: string; path: string }[] {
+  const out: { id: string; path: string }[] = [];
+  const walk = (nodes: TreeNode[], above: string) => {
+    for (const node of nodes) {
+      if (node.type !== "folder") continue;
+      const path = above + node.name;
+      out.push({ id: node.id, path });
+      walk(node.children, `${path} / `);
+    }
+  };
+  walk(children, "");
+  return out;
+}
+
 /** Ids of every node and of every folder in the tree. */
 export function collectIds(children: TreeNode[]): { all: Set<string>; folders: Set<string> } {
   const all = new Set<string>();

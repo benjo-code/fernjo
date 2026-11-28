@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import type { ImportStore } from "../import.svelte";
-  import { collectIds } from "../rows";
+  import { collectIds, folderPaths } from "../rows";
   import type { TreeStore } from "../store.svelte";
   import type { SyncStore } from "../sync.svelte";
   import type { ImportKind } from "../types";
@@ -19,7 +19,7 @@
   }: {
     store: ImportStore;
     vault: VaultStore;
-    /** Only read for the number of nodes a restore replaces. */
+    /** Only read: the folders to export and the number of nodes a restore replaces. */
     tree: TreeStore;
     /** Only read: with sync set up a restore reaches every device. */
     sync?: SyncStore;
@@ -31,6 +31,10 @@
   /** Errors that mean the plan in Rust is gone: the only way on is to start over. */
   const STALE = new Set(["no_pending_import", "not_inspected", "already_inspected"]);
   const MIN_PASSWORD = 8;
+  /** Counted in code points, as Rust counts them. */
+  const MIN_MASTER_PASSWORD = 12;
+  /** Errors that show under the password field of their form, not at the top. */
+  const FIELD_ERRORS = new Set(["password_too_short", "master_password_too_short"]);
 
   let dialog = $state<HTMLElement>();
   let secretField: PasswordField | undefined = $state();
@@ -40,6 +44,12 @@
   let backupOpen = $state(false);
   let backupPassword = $state("");
   let backupRepeat = $state("");
+  let mremotengOpen = $state(false);
+  /** Folder id to export; empty means everything. */
+  let mremotengFolder = $state("");
+  let mremotengPasswords = $state(false);
+  let mremotengPassword = $state("");
+  let mremotengRepeat = $state("");
   let vaultPassword = $state("");
   let vaultRepeat = $state("");
   let vaultError = $state<string | null>(null);
@@ -53,6 +63,14 @@
   const backupOk = $derived(
     backupPassword.length >= MIN_PASSWORD && backupPassword === backupRepeat,
   );
+  const mremotengOk = $derived(
+    !mremotengPasswords ||
+      ([...mremotengPassword].length >= MIN_MASTER_PASSWORD &&
+        mremotengPassword === mremotengRepeat),
+  );
+  const folders = $derived(mremotengOpen ? folderPaths(tree.children) : []);
+  const fieldError = (code: string) =>
+    step === "error" && store.error?.code === code ? store.error.message : null;
 
   const secretLabel = $derived(
     store.kind === "backup"
@@ -118,11 +136,14 @@
     };
   });
 
-  // A clicked button that the next step removes drops focus to <body>, where Escape and the Tab
-  // trap would not reach the dialog: put it back on the dialog when it left.
+  // A clicked button that the next step (or a closing export form) removes drops focus to
+  // <body>, where Escape and the Tab trap would not reach the dialog: put it back on the dialog
+  // when it left.
   $effect(() => {
     void step;
     void confirming;
+    void backupOpen;
+    void mremotengOpen;
     void tick().then(() => {
       if (confirming || !dialog || dialog.contains(document.activeElement)) return;
       dialog.focus();
@@ -208,10 +229,45 @@
     e.preventDefault();
     if (locked || !backupOk) return;
     const typed = backupPassword;
-    backupPassword = "";
-    backupRepeat = "";
+    forgetBackupPassword();
     await store.exportBackup(typed);
     if (store.exportResult) backupOpen = false;
+  }
+
+  function forgetBackupPassword() {
+    backupPassword = "";
+    backupRepeat = "";
+  }
+
+  function forgetMasterPassword() {
+    mremotengPassword = "";
+    mremotengRepeat = "";
+  }
+
+  // one form at a time: each has its own yellow key
+  function toggleBackup() {
+    if (locked) return;
+    backupOpen = !backupOpen;
+    mremotengOpen = false;
+    forgetBackupPassword();
+    forgetMasterPassword();
+  }
+
+  function toggleMremoteng() {
+    if (locked) return;
+    mremotengOpen = !mremotengOpen;
+    backupOpen = false;
+    forgetBackupPassword();
+    forgetMasterPassword();
+  }
+
+  async function saveMremoteng(e: SubmitEvent) {
+    e.preventDefault();
+    if (locked || !mremotengOk) return;
+    const typed = mremotengPasswords ? mremotengPassword : null;
+    forgetMasterPassword();
+    await store.exportMremoteng(mremotengFolder || null, typed);
+    if (store.mremotengResult) mremotengOpen = false;
   }
 
   async function exportConnections() {
@@ -229,8 +285,8 @@
     // a running apply cannot be cancelled: closing would hide its result
     if (step === "applying") return;
     secret = "";
-    backupPassword = "";
-    backupRepeat = "";
+    forgetBackupPassword();
+    forgetMasterPassword();
     vaultPassword = "";
     vaultRepeat = "";
     // Always: after a failed apply the plan (with its decrypted passwords) is still in Rust, and
@@ -253,7 +309,9 @@
       // keep focus inside the dialog
       e.preventDefault();
       const items = [
-        ...dialog.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)"),
+        ...dialog.querySelectorAll<HTMLElement>(
+          "button:not(:disabled), input:not(:disabled), select:not(:disabled)",
+        ),
       ];
       if (items.length === 0) return;
       const index = items.indexOf(document.activeElement as HTMLElement);
@@ -405,7 +463,13 @@
     {:else}
       {#if step === "done"}
         <div class="result" role="status">
-          {#if store.exportResult}
+          {#if store.mremotengResult}
+            <p class="file">Saved {store.mremotengResult.fileName}</p>
+            <ImportReport
+              report={store.mremotengResult.report}
+              credentialWords={["password", "passwords"]}
+            />
+          {:else if store.exportResult}
             <p class="file">Saved {store.exportResult.fileName}</p>
             {#if store.exportResult.droppedCredentials > 0}
               <p class="note">
@@ -430,7 +494,7 @@
             {/if}
           {/if}
         </div>
-      {:else if step === "error" && store.error && store.error.code !== "password_too_short"}
+      {:else if step === "error" && store.error && !FIELD_ERRORS.has(store.error.code)}
         <p class="error" role="alert">{store.error.message}</p>
         {#if STALE.has(store.error.code)}
           <div class="actions start">
@@ -472,9 +536,18 @@
         <button
           type="button"
           class="btn"
+          aria-expanded={mremotengOpen}
+          aria-disabled={locked}
+          onclick={toggleMremoteng}
+        >
+          Export for mRemoteNG…
+        </button>
+        <button
+          type="button"
+          class="btn"
           aria-expanded={backupOpen}
           aria-disabled={locked}
-          onclick={() => (backupOpen = !backupOpen)}
+          onclick={toggleBackup}
         >
           Full backup…
         </button>
@@ -483,15 +556,57 @@
         Connections (JSON) leaves credentials out. A full backup includes the vault and is encrypted
         with its own password.
       </p>
+      {#if mremotengOpen}
+        <form class="export" onsubmit={saveMremoteng}>
+          <div class="scope">
+            <label for="{uid}-scope">Export</label>
+            <select id="{uid}-scope" bind:value={mremotengFolder}>
+              <option value="">All connections</option>
+              {#each folders as f (f.id)}
+                <option value={f.id}>{f.path}</option>
+              {/each}
+            </select>
+          </div>
+          <label class="check">
+            <input
+              type="checkbox"
+              bind:checked={mremotengPasswords}
+              onchange={forgetMasterPassword}
+            />
+            <span>Include passwords</span>
+          </label>
+          {#if mremotengPasswords}
+            <PasswordField
+              id="mremoteng-password"
+              label="Master password"
+              bind:value={mremotengPassword}
+              error={fieldError("master_password_too_short")}
+            />
+            <PasswordField
+              id="mremoteng-repeat"
+              label="Repeat master password"
+              bind:value={mremotengRepeat}
+            />
+            <p class="note">
+              At least {MIN_MASTER_PASSWORD} characters. A file with passwords is only as safe as its
+              master password.
+            </p>
+          {/if}
+          <p class="note">Names, hosts and user names are readable in the file.</p>
+          <div class="actions">
+            <button type="submit" class="btn primary" aria-disabled={locked || !mremotengOk}>
+              Save file…
+            </button>
+          </div>
+        </form>
+      {/if}
       {#if backupOpen}
-        <form class="backup" onsubmit={saveBackup}>
+        <form class="export" onsubmit={saveBackup}>
           <PasswordField
             id="backup-password"
             label="Backup password"
             bind:value={backupPassword}
-            error={step === "error" && store.error?.code === "password_too_short"
-              ? store.error.message
-              : null}
+            error={fieldError("password_too_short")}
           />
           <PasswordField
             id="backup-repeat"
@@ -619,11 +734,57 @@
     margin-top: var(--space-3);
   }
 
-  .backup {
+  .export {
     padding: var(--space-3);
     background: var(--color-surface);
     border: 1px solid var(--color-border);
     border-radius: var(--radius-sm);
+  }
+
+  /* inside a form the gap alone spaces the lines */
+  .export .note,
+  .export .actions {
+    margin-top: 0;
+  }
+
+  .scope {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  .scope label {
+    color: var(--color-text-muted);
+    font-size: var(--text-sm);
+  }
+
+  select {
+    width: 100%;
+    min-width: 0;
+    height: 28px;
+    padding: 0 var(--space-3);
+    border: 1px solid var(--color-border-input);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface);
+    color: var(--color-text);
+    font: inherit;
+  }
+
+  select:focus {
+    outline: 1px solid var(--color-focus);
+    outline-offset: -1px;
+  }
+
+  .check {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    font-size: var(--text-sm);
+  }
+
+  .check input {
+    margin: 0;
+    accent-color: var(--color-text);
   }
 
   .actions {
