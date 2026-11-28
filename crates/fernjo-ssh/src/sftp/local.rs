@@ -217,8 +217,9 @@ impl NameClaims {
     }
 }
 
-/// The longest start of `name` that is at most `max` long and does not end inside a UTF-8
-/// character.
+/// A start of `name` that is at most `max` long and does not end inside a UTF-8 character. It is
+/// the longest such start if the name is UTF-8; stray continuation bytes can cost more of it than
+/// needed.
 fn shortened(name: &[u8], max: usize, platform: Platform) -> &[u8] {
     let mut end = name.len();
     while platform.length(&name[..end]) > max {
@@ -235,7 +236,8 @@ fn shortened(name: &[u8], max: usize, platform: Platform) -> &[u8] {
 
 /// A name for the temporary file of a transfer: `<name>.<16 hex>.fernjo-part`, with the name
 /// shortened so that all of it is at most `max` bytes (`max` is at least the 29 bytes of the
-/// ending).
+/// ending). A name that Windows would take for a device, which shortening alone can produce, gets
+/// `_` in front.
 ///
 /// # Panics
 ///
@@ -246,8 +248,12 @@ pub fn temp_name(final_name: &[u8], max: usize) -> Vec<u8> {
     let ending = format!(".{:016x}.fernjo-part", u64::from_ne_bytes(random));
     let room = max.saturating_sub(ending.len());
     // Bytes are the strictest count: a name of 255 bytes has at most 255 UTF-16 units.
-    let stem = shortened(final_name, room, Platform::Linux);
-    [stem, ending.as_bytes()].concat()
+    let mut stem = shortened(final_name, room, Platform::Linux).to_vec();
+    if is_device_name(&stem) {
+        let rest = shortened(&stem, room.saturating_sub(1), Platform::Linux);
+        stem = [b"_", rest].concat();
+    }
+    [stem.as_slice(), ending.as_bytes()].concat()
 }
 
 #[cfg(test)]
@@ -588,6 +594,27 @@ mod tests {
         assert_eq!(shortened.len(), 254);
         // Bytes that are no UTF-8 are cut where the room ends.
         assert_eq!(temp_name(&[0x80; 255], 255).len(), 255);
+    }
+
+    #[test]
+    fn temp_names_are_never_device_names() {
+        for device in ["CON", "NUL", "COM1", "lpt¹"] {
+            for last in ["x", "é", "😀"] {
+                // The room of 226 bytes ends right before the last character.
+                let remote = format!("{device}{}{last}", " ".repeat(226 - device.len()));
+                let local = local_name(remote.as_bytes(), Platform::Windows).unwrap();
+                assert!(!local.changed, "{device} {last}");
+                let temp = temp_name(&local.bytes, 255);
+                assert!(!is_device_name(&temp), "{device} {last}");
+                assert!(temp.starts_with(format!("_{device} ").as_bytes()));
+                assert_eq!(temp.len(), 255);
+            }
+        }
+        // Also without shortening: an upload takes names as they are.
+        for device in ["CON", "nul.txt"] {
+            let temp = temp_name(device.as_bytes(), 255);
+            assert!(temp.starts_with(format!("_{device}.").as_bytes()));
+        }
     }
 
     #[test]
