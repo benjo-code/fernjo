@@ -21,8 +21,9 @@ use super::file::{
     MAX_NAME_CHARS, MAX_PASSWORD_CHARS, MAX_PBKDF2_ITERATIONS,
 };
 use super::map::{display, path};
+use super::write::MIN_NODE_BYTES;
 use crate::limits::clean_for_xml;
-use crate::report::{Counts, Report, ReportLine, cap};
+use crate::report::{Counts, MAX_LINES, Report, ReportLine, cap_counted};
 
 /// `KdfIterations` of a file with passwords.
 pub const EXPORT_ITERATIONS: u32 = 10_000;
@@ -178,9 +179,10 @@ pub fn referenced_credentials(
 ) -> Result<Vec<CredentialId>, ExportError> {
     let top = scope(tree, folder)?;
     let mut stack: Vec<(&Node, Option<CredentialId>)> = top
+        .nodes
         .iter()
         .rev()
-        .map(|(node, own)| (*node, own.credential))
+        .map(|node| (node, top.own(node).credential))
         .collect();
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -201,8 +203,9 @@ pub fn referenced_credentials(
 /// without passwords: the vault data is not used then.
 ///
 /// # Errors
-/// `NoSuchFolder`, `TooDeep`, `TooManyPasswords`, or `TooLarge` when the text alone would not fit
-/// into a file fernjo reads.
+/// `NoSuchFolder`, `TooDeep`, `TooManyPasswords`, or `TooLarge` when the least the nodes and their
+/// text take would not fit into a file fernjo reads. A plan that is returned may still be too large
+/// to write.
 pub fn plan(
     tree: &Tree,
     folder: Option<NodeId>,
@@ -211,8 +214,10 @@ pub fn plan(
     let top = scope(tree, folder)?;
     let mut planner = Planner::new(credentials);
     let mut trail = Vec::new();
-    let mut nodes = Vec::with_capacity(top.len());
-    for (node, own) in &top {
+    // never sized by the tree: `take` refuses long before all of a huge one is planned
+    let mut nodes = Vec::new();
+    for node in top.nodes {
+        let own = top.own(node);
         let (mut written, _) =
             planner.node(node, own, &Effective::default(), &Parent::TOP, &mut trail)?;
         inherit_port(&mut written, own, None);
@@ -229,15 +234,26 @@ pub fn plan(
     })
 }
 
-/// The top nodes of the export, each with the settings it counts as having set itself: its own
-/// ones, and for a chosen folder also everything it inherits from above.
-fn scope(tree: &Tree, folder: Option<NodeId>) -> Result<Vec<(&Node, Settings)>, ExportError> {
+/// The top nodes of the export.
+struct Scope<'a> {
+    nodes: &'a [Node],
+    /// For a chosen folder (the only node then): its own settings and everything it inherits.
+    chosen: Option<Settings>,
+}
+
+impl Scope<'_> {
+    /// The settings a top node counts as having set itself.
+    fn own<'s>(&'s self, node: &'s Node) -> &'s Settings {
+        self.chosen.as_ref().unwrap_or(&node.settings)
+    }
+}
+
+fn scope(tree: &Tree, folder: Option<NodeId>) -> Result<Scope<'_>, ExportError> {
     let Some(id) = folder else {
-        return Ok(tree
-            .children()
-            .iter()
-            .map(|n| (n, n.settings.clone()))
-            .collect());
+        return Ok(Scope {
+            nodes: tree.children(),
+            chosen: None,
+        });
     };
     let node = tree
         .get(id)
@@ -263,7 +279,10 @@ fn scope(tree: &Tree, folder: Option<NodeId>) -> Result<Vec<(&Node, Settings)>, 
         rdp_color_depth: set(r.rdp_color_depth),
         rdp_clipboard: set(r.rdp_clipboard),
     };
-    Ok(vec![(node, settings)])
+    Ok(Scope {
+        nodes: std::slice::from_ref(node),
+        chosen: Some(settings),
+    })
 }
 
 fn default_port(protocol: Protocol) -> u16 {
@@ -435,6 +454,24 @@ impl<'a> Entry<'a> {
     }
 }
 
+/// The report lines of one list as far as the report shows them; the others are only counted, so a
+/// tree with several lines per node does not fill the memory.
+#[derive(Default)]
+struct Lines {
+    first: Vec<ReportLine>,
+    /// All lines, kept or not.
+    total: usize,
+}
+
+impl Lines {
+    fn push(&mut self, trail: &[String], text: impl Into<String>) {
+        self.total += 1;
+        if self.first.len() < MAX_LINES {
+            self.first.push(ReportLine::new(path(trail), text));
+        }
+    }
+}
+
 struct Planner<'a> {
     with_passwords: bool,
     entries: HashMap<CredentialId, Entry<'a>>,
@@ -442,10 +479,10 @@ struct Planner<'a> {
     passwords: usize,
     /// Nodes that set a credential (what an export without passwords leaves out).
     setters: usize,
-    /// Bytes of text the file will hold at least.
+    /// Bytes the file will hold at least: the fixed part of each node and its text.
     bytes: usize,
-    partial: Vec<ReportLine>,
-    problems: Vec<ReportLine>,
+    partial: Lines,
+    problems: Lines,
 }
 
 impl<'a> Planner<'a> {
@@ -461,8 +498,8 @@ impl<'a> Planner<'a> {
             passwords: 0,
             setters: 0,
             bytes: 0,
-            partial: Vec::new(),
-            problems: Vec::new(),
+            partial: Lines::default(),
+            problems: Lines::default(),
         }
     }
 
@@ -477,30 +514,31 @@ impl<'a> Planner<'a> {
                 format!("{n} credential reference{s} left out (exported without passwords)"),
             ));
         }
-        partial.extend(self.partial);
+        let partial_total = partial.len() + self.partial.total;
+        partial.extend(self.partial.first);
         let mut counts = self.counts;
         counts.credentials = self.passwords;
-        counts.partial = partial.len();
-        counts.problems = self.problems.len();
+        counts.partial = partial_total;
+        counts.problems = self.problems.total;
         Report {
             counts,
             skipped: Vec::new(),
-            partial: cap(partial),
-            problems: cap(self.problems),
+            partial: cap_counted(partial, partial_total),
+            problems: cap_counted(self.problems.first, self.problems.total),
         }
     }
 
     fn partly(&mut self, trail: &[String], text: impl Into<String>) {
-        self.partial.push(ReportLine::new(path(trail), text));
+        self.partial.push(trail, text);
     }
 
     fn problem(&mut self, trail: &[String], text: impl Into<String>) {
-        self.problems.push(ReportLine::new(path(trail), text));
+        self.problems.push(trail, text);
     }
 
-    /// Counts text before it is copied into the plan. The file holds all of it, so more than the
-    /// reader takes can be refused here; this keeps a long value that many nodes inherit from
-    /// filling the memory.
+    /// Counts what the file will hold at least before it is copied into the plan: `MIN_NODE_BYTES`
+    /// for each node and the text of its values. More than the reader takes is refused here, which
+    /// keeps a huge tree, or a long value that many nodes inherit, from filling the memory.
     fn take(&mut self, bytes: usize) -> Result<(), ExportError> {
         self.bytes = self.bytes.saturating_add(bytes);
         if self.bytes > MAX_FILE_BYTES {
@@ -572,6 +610,7 @@ impl<'a> Planner<'a> {
         parent: &Parent<'_>,
         trail: &mut Vec<String>,
     ) -> Result<(ExportNode, Below), ExportError> {
+        self.take(MIN_NODE_BYTES)?;
         let (protocol, host, children) = match &node.kind {
             NodeKind::Folder { children } => (None, None, children.as_slice()),
             NodeKind::Connection { protocol, host } => {
@@ -680,7 +719,8 @@ impl<'a> Planner<'a> {
         }
 
         let mut below = Below::default();
-        let mut written = Vec::with_capacity(children.len());
+        // grown as the children are planned, as the top nodes are
+        let mut written = Vec::new();
         let seen_by_children = Parent {
             username: &username,
             domain: &domain,

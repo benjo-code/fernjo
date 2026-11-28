@@ -7,7 +7,7 @@ use fernjo_core::{Node, NodeId, NodeKind, Protocol, Settings, Tree};
 use fernjo_import::error::ImportError;
 use fernjo_import::mremoteng::export::{ExportCredentials, ExportError, ExportPlan, plan};
 use fernjo_import::mremoteng::file::{MAX_FILE_BYTES, MAX_NAME_CHARS};
-use fernjo_import::mremoteng::write::write;
+use fernjo_import::mremoteng::write::{MIN_NODE_BYTES, write};
 use fernjo_import::mremoteng::{RawDocument, read};
 use roxmltree::{Document, Node as Xml};
 use secrecy::SecretString;
@@ -310,15 +310,78 @@ fn hostile_text_stays_well_formed() {
 }
 
 #[test]
+fn the_plans_lower_bound_per_node_is_what_the_smallest_node_takes() {
+    let empty = write(&run(vec![], None), None).unwrap().len();
+    let written = |p: &ExportPlan| write(p, None).unwrap().len() - empty;
+    let mut p = run(vec![rdp("", none())], None);
+    // the shortest value every attribute can have
+    let node = &mut p.nodes[0];
+    node.hostname.clear();
+    node.port = 1;
+    node.resolution = "Res800x600".to_owned();
+    assert_eq!(written(&p), MIN_NODE_BYTES);
+    // each inherit flag that is off only adds to it, and so does the other protocol
+    p.nodes[0].inherit.port = false;
+    p.nodes[0].protocol = Protocol::Ssh;
+    assert!(written(&p) > MIN_NODE_BYTES);
+
+    // a folder takes more, with or without children
+    let mut f = run(vec![folder("", none(), vec![])], None);
+    f.nodes[0].port = 1;
+    f.nodes[0].resolution = "Res800x600".to_owned();
+    assert!(written(&f) >= MIN_NODE_BYTES);
+    let mut parent = run(vec![folder("", none(), vec![rdp("", none())])], None);
+    parent.nodes[0].port = 1;
+    parent.nodes[0].resolution = "Res800x600".to_owned();
+    let child = &mut parent.nodes[0].children[0];
+    child.hostname.clear();
+    child.port = 1;
+    child.resolution = "Res800x600".to_owned();
+    assert!(written(&parent) >= 2 * MIN_NODE_BYTES);
+}
+
+#[test]
+fn the_plan_accepts_every_tree_whose_file_still_fits() {
+    let empty = write(&run(vec![], None), None).unwrap().len();
+    // as small as the plan makes a connection: no name, no host
+    let bare = |description: usize| {
+        let mut c = rdp("", none());
+        c.description = "d".repeat(description);
+        c.kind = NodeKind::Connection {
+            protocol: Protocol::Rdp,
+            host: String::new(),
+        };
+        c
+    };
+    let each = write(&run(vec![bare(0)], None), None).unwrap().len() - empty;
+    let count = (MAX_FILE_BYTES - empty) / each;
+    let rest = MAX_FILE_BYTES - empty - count * each;
+    let tree = |rest: usize| -> Vec<Node> {
+        let mut nodes: Vec<Node> = (1..count).map(|_| bare(0)).collect();
+        nodes.push(bare(rest));
+        nodes
+    };
+    // exactly at the limit: planned and written
+    let bytes = write(&run(tree(rest), None), None).unwrap();
+    assert_eq!(bytes.len(), MAX_FILE_BYTES);
+    // one byte more: the plan does not know yet, the writer refuses
+    assert_eq!(
+        write(&run(tree(rest + 1), None), None).unwrap_err(),
+        ExportError::TooLarge
+    );
+}
+
+#[test]
 fn a_file_over_32_mib_is_refused() {
-    let children = (0..8000)
+    let children = (0..2000)
         .map(|_| {
             let mut c = ssh("c", none());
-            c.description = "d".repeat(4096);
+            // a line break takes one byte in the plan and five in the file
+            c.description = "\n".repeat(4096);
             c
         })
         .collect();
-    // the text alone fits, so it is the writer that refuses
+    // only the escaped text does not fit, so it is the writer that refuses
     let p = run(children, None);
     let err = write(&p, None).unwrap_err();
     assert_eq!(err.code(), "export_too_large");
@@ -326,8 +389,11 @@ fn a_file_over_32_mib_is_refused() {
 
 #[test]
 fn many_nodes_with_little_text_are_refused_by_the_written_size() {
-    // about 3 KB of attributes per node: far over the limit, with next to no text
-    let p = run((0..12_000).map(|_| ssh("c", none())).collect(), None);
+    // the most nodes the plan takes for sure: a few bytes more than the least each, so the file
+    // does not fit
+    let text = "c".len() + "host.example".len();
+    let count = MAX_FILE_BYTES / (MIN_NODE_BYTES + text);
+    let p = run((0..count).map(|_| ssh("c", none())).collect(), None);
     assert_eq!(write(&p, None).unwrap_err(), ExportError::TooLarge);
 }
 

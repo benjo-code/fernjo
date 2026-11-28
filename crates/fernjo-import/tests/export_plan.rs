@@ -753,6 +753,25 @@ fn an_inherited_value_that_would_outgrow_the_file_is_refused_early() {
 }
 
 #[test]
+fn a_tree_with_more_nodes_than_a_file_holds_is_refused_by_the_plan() {
+    // no text at all: the fixed attributes alone, more than 2 KB a node, exceed 32 MiB
+    let connections = (0..20_000)
+        .map(|_| {
+            let mut c = ssh("", none());
+            c.kind = NodeKind::Connection {
+                protocol: Protocol::Ssh,
+                host: String::new(),
+            };
+            c
+        })
+        .collect();
+    assert_eq!(refused(connections, None), ExportError::TooLarge);
+    // folders count like connections
+    let folders = (0..20_000).map(|_| folder("", none(), vec![])).collect();
+    assert_eq!(refused(folders, None), ExportError::TooLarge);
+}
+
+#[test]
 fn unwritable_characters_are_removed_and_reported() {
     let mut s = user("us\u{1}er");
     s.domain = Some("do\u{FFFF}main".to_owned());

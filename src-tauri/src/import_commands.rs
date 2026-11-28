@@ -883,7 +883,8 @@ fn export_credential(vault: &Vault, id: EntryId) -> Result<Option<ExportCredenti
 }
 
 /// The checks of an mRemoteNG export that need no target file (master password, vault, folder,
-/// depth and password-count limits), run before the save dialog opens.
+/// depth and password-count limits, and a tree that cannot fit into the file whatever its exact
+/// size turns out to be), run before the save dialog opens.
 pub fn export_mremoteng_precheck(
     state: &AppState,
     folder: Option<NodeId>,

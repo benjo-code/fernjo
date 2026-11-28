@@ -159,6 +159,50 @@ const NODE_ATTRIBUTES: &[(&str, Value)] = &[
     ("InheritRDGatewayDomain", OFF),
 ];
 
+/// The least a node takes in the file, apart from its name, description, host, user name, domain
+/// and password. `plan` counts it for every node, so a tree that cannot fit is refused before all
+/// of it is planned. Derived from `NODE_ATTRIBUTES`; it must never be more than `write_node`
+/// writes for any node, or `plan` would refuse a file that fits.
+pub const MIN_NODE_BYTES: usize = min_node_bytes();
+
+/// A top-level connection with the shortest value of every attribute.
+const fn min_node_bytes() -> usize {
+    let mut total = INDENT.len() + "<Node".len() + " />\n".len();
+    let mut i = 0;
+    while i < NODE_ATTRIBUTES.len() {
+        let (name, source) = NODE_ATTRIBUTES[i];
+        i += 1;
+        let value = match source {
+            // a connection does not have it
+            Value::FolderOnly(_) => continue,
+            Value::Fixed(value) => value.len(),
+            // counted by the plan with their text, or empty
+            Value::Name
+            | Value::Description
+            | Value::Username
+            | Value::Domain
+            | Value::Password
+            | Value::Hostname => 0,
+            // `Container` is a byte shorter, but a folder has `Expanded`
+            Value::Type => "Connection".len(),
+            Value::Id => uuid_len(),
+            Value::Protocol => "RDP".len(),
+            Value::Port => 1,
+            Value::Colors => "Colors16Bit".len(),
+            Value::Resolution => "Res800x600".len(),
+            Value::Inherit(_) => "true".len(),
+        };
+        // ` name="value"`
+        total += name.len() + value + 4;
+    }
+    total
+}
+
+/// A node id as text: 32 hex digits and 4 hyphens.
+const fn uuid_len() -> usize {
+    36
+}
+
 /// The file of `plan`, encrypted under `master`, or under mRemoteNG's default key when the plan
 /// holds no password and there is no master password.
 ///
