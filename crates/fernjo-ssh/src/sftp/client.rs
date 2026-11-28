@@ -161,6 +161,24 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Severable<S> {
     }
 }
 
+/// The tie between a client and whoever feeds its stream.
+pub(super) struct Link {
+    cut: Arc<Cut>,
+    gone: watch::Receiver<()>,
+}
+
+impl Link {
+    /// Closes the client.
+    pub(super) fn sever(&self) {
+        self.cut.cut();
+    }
+
+    /// Resolves once the client's stream is dropped.
+    pub(super) async fn stream_dropped(&mut self) {
+        while self.gone.changed().await.is_ok() {}
+    }
+}
+
 /// A client for one SFTP channel; clones share it. Dropping the last clone closes it.
 ///
 /// Once the channel is lost (see [`SftpError::is_lost`]) every call answers [`SftpError::Lost`].
@@ -196,6 +214,17 @@ impl SftpClient {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
+        let client = Self::attach(stream, options);
+        client.greet().await?;
+        Ok(client)
+    }
+
+    /// Sets the client on `stream` without a word to the server yet; [`Self::greet`] comes next.
+    /// Split from [`Self::start`] so that [`Self::link`] can be taken in between.
+    pub(super) fn attach<S>(stream: S, options: SftpOptions) -> Self
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
         let cut = Arc::new(Cut::default());
         let (gone_tx, gone) = watch::channel(());
         let stream = Severable {
@@ -212,16 +241,34 @@ impl SftpClient {
             ..Config::default()
         };
         let raw = RawSftpSession::new_with_config(stream, config);
-        let client = Self {
+        Self {
             inner: Arc::new(Inner {
                 raw,
                 cut,
                 gone,
                 options,
             }),
-        };
-        client.request(client.inner.raw.init()).await?;
-        Ok(client)
+        }
+    }
+
+    /// The protocol's greeting.
+    pub(super) async fn greet(&self) -> Result<(), SftpError> {
+        self.request(self.inner.raw.init()).await?;
+        Ok(())
+    }
+
+    /// For whoever feeds the stream. It does not keep the client alive.
+    pub(super) fn link(&self) -> Link {
+        Link {
+            cut: self.inner.cut.clone(),
+            gone: self.inner.gone.clone(),
+        }
+    }
+
+    /// The raw session, for tests that need requests nobody awaits through the client.
+    #[cfg(test)]
+    pub(super) fn raw(&self) -> &RawSftpSession {
+        &self.inner.raw
     }
 
     /// The folder the server reports for `.`: the home folder.
@@ -280,8 +327,7 @@ impl SftpClient {
 
     /// Resolves once the client's tasks have ended and its stream is dropped.
     pub async fn closed(&self) {
-        let mut gone = self.inner.gone.clone();
-        while gone.changed().await.is_ok() {}
+        self.link().stream_dropped().await;
     }
 
     /// One request. An error that means the channel is gone closes the client.

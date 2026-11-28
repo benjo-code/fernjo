@@ -19,3 +19,4 @@ pub use interaction::{
 pub use known_hosts::{HostKeyStatus, KnownHosts, fingerprint, validate_host};
 pub use params::{ConnectParams, Credential};
 pub use session::{CloseReason, Session, SessionEvent};
+pub use sftp::SftpOpener;

@@ -4,6 +4,7 @@
 //! refuses a packet above 256 KiB before allocating it), while the limits of a listing, the
 //! handling of paths and names and the end of a lost channel are fernjo's own.
 
+mod channel;
 mod client;
 mod error;
 mod local;
@@ -11,6 +12,8 @@ mod path;
 
 use std::time::Duration;
 
+pub use channel::SftpOpener;
+pub(crate) use channel::{OpenRequests, requests, serve};
 pub use client::{Entry, EntryKind, Listing, SftpClient, Stat};
 pub use error::SftpError;
 pub use local::{LocalName, NameClaims, NameRefusal, Platform, local_name, temp_name};
