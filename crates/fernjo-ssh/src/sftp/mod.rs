@@ -6,17 +6,25 @@
 
 mod channel;
 mod client;
+mod delete;
 mod error;
+mod job;
 mod local;
 mod path;
 mod sever;
+mod walk;
 
 use std::time::Duration;
 
 pub use channel::SftpOpener;
 pub(crate) use channel::{OpenRequests, requests, serve};
 pub use client::{Entry, EntryKind, Listing, SftpClient, Stat};
+pub use delete::delete;
 pub use error::SftpError;
+pub use job::{
+    Cancel, Ending, JobHooks, MAX_REPORT_LINES, Outcome, Overwrite, OverwriteQuestion, Progress,
+    Report,
+};
 pub use local::{LocalName, NameClaims, NameRefusal, Platform, local_name, temp_name};
 pub use path::{RemotePath, check_new_name, display_name};
 

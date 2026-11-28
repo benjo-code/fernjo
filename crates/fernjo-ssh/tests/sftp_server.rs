@@ -1,19 +1,21 @@
 //! SFTP against the OpenSSH test server. Skips without `FERNJO_TEST_SSH_ADDR` (fails with `CI`
 //! set), see `support`.
 
+mod sftp_support;
 mod support;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use fernjo_ssh::sftp::{SftpClient, SftpOptions};
+use fernjo_ssh::sftp::{Ending, EntryKind, RemotePath, SftpClient, SftpError, SftpOptions, delete};
 use fernjo_ssh::{CloseReason, ConnectParams, Credential, HostKeyDecision, Session, SessionEvent};
 use secrecy::SecretString;
+use sftp_support::Hooks;
 use support::{ScriptedInteraction, TestServer};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -82,6 +84,82 @@ async fn lists_the_home_folder() {
     assert_eq!(listing.path, home);
     assert!(!listing.truncated);
     assert_eq!(listing.left_out, 0);
+}
+
+/// Waits until something is at `path`: a command typed into the shell takes its time.
+async fn appears(client: &SftpClient, path: &RemotePath) {
+    timeout(WAIT, async {
+        while client.lstat(path).await.expect("lstat failed").is_none() {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{} did not appear", path.display()));
+}
+
+#[tokio::test]
+async fn new_folder_rename_and_delete_work() {
+    let Some(server) = support::server() else {
+        return;
+    };
+    let (session, rx, client) = open(&server, &server.host, server.port).await;
+    drain(rx);
+    let home = client.home().await.unwrap();
+    // The server is shared by the tests of one run and may outlive it.
+    let unique = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let base = format!("ops-{unique}");
+    client.create_folder(&home, &base).await.unwrap();
+    let base = home.join(base.as_bytes()).unwrap();
+    for name in ["first", "keep"] {
+        client.create_folder(&base, name).await.unwrap();
+    }
+    assert_eq!(
+        client.create_folder(&base, "first").await,
+        Err(SftpError::NameExists)
+    );
+    let first = base.join(b"first").unwrap();
+    assert_eq!(
+        client.rename(&first, "keep").await,
+        Err(SftpError::NameExists)
+    );
+    client.rename(&first, "tree with é").await.unwrap();
+    assert_eq!(client.lstat(&first).await.unwrap(), None);
+    let tree = base.join("tree with é".as_bytes()).unwrap();
+    client.create_folder(&tree, "inner").await.unwrap();
+    let inner = tree.join(b"inner").unwrap();
+    client.create_folder(&inner, "deeper").await.unwrap();
+    let command = format!(
+        "cd '{}' && echo kept > keep/file && echo x > 'tree with é/inner/file' \
+         && ln -s ../keep 'tree with é/folder-link' \
+         && ln -s ../../keep/file 'tree with é/inner/file-link' && touch done\n",
+        String::from_utf8(base.as_bytes().to_vec()).unwrap()
+    );
+    session.write(command.into_bytes()).await.unwrap();
+    appears(&client, &base.join(b"done").unwrap()).await;
+    let kept = base.join(b"keep").unwrap().join(b"file").unwrap();
+    let link = tree.join(b"folder-link").unwrap();
+    assert_eq!(
+        client.lstat(&link).await.unwrap().map(|s| s.kind),
+        Some(EntryKind::Link)
+    );
+    assert_eq!(client.list(&kept).await.unwrap_err(), SftpError::NotAFolder);
+
+    let hooks = Hooks::new();
+    let outcome = timeout(WAIT, delete(&client, std::slice::from_ref(&tree), &hooks))
+        .await
+        .expect("delete timed out");
+
+    assert_eq!(outcome.ending, Ending::Done);
+    assert_eq!(outcome.report.lines, Vec::<String>::new());
+    assert_eq!(client.lstat(&tree).await.unwrap(), None);
+    // The links went, what they pointed to stayed.
+    assert!(client.lstat(&kept).await.unwrap().is_some());
+    let outcome = timeout(WAIT, delete(&client, std::slice::from_ref(&base), &hooks))
+        .await
+        .expect("delete timed out");
+    assert_eq!(outcome.ending, Ending::Done);
+    assert_eq!(outcome.report.lines, Vec::<String>::new());
+    assert_eq!(client.lstat(&base).await.unwrap(), None);
 }
 
 /// Passes one connection on to the test server until it is aborted, which cuts it.

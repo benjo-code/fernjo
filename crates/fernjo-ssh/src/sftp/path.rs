@@ -1,6 +1,6 @@
 //! Remote paths and names. Everything from the server is bytes and untrusted.
 
-use super::{MAX_NEW_NAME_LEN, MAX_PATH_LEN, SftpError};
+use super::{MAX_NAME_LEN, MAX_NEW_NAME_LEN, MAX_PATH_LEN, SftpError};
 
 /// An absolute path on the server: at most 4096 bytes and no NUL. It need not be UTF-8. Repeated
 /// and trailing slashes are dropped; `.` and `..` are left to the server.
@@ -72,6 +72,12 @@ impl RemotePath {
         }
         self.0.iter().rposition(|b| *b == b'/')
     }
+}
+
+/// Whether a name from a listing can be used: not empty, at most 1024 bytes, without `/` or NUL.
+/// `.` and `..` pass; whoever reads a listing skips them first.
+pub(super) fn is_listed_name(name: &[u8]) -> bool {
+    !name.is_empty() && name.len() <= MAX_NAME_LEN && !name.iter().any(|b| matches!(b, b'/' | 0))
 }
 
 /// A name or path as it may be shown: lossy UTF-8, with control characters and the characters that

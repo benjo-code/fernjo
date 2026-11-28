@@ -5,14 +5,15 @@ use std::sync::Arc;
 
 use russh_sftp::client::error::Error as ReplyError;
 use russh_sftp::client::{Config, RawSftpSession};
-use russh_sftp::protocol::{FileAttributes, SftpHandle, StatusCode};
+use russh_sftp::protocol::{File, FileAttributes, SftpHandle, StatusCode};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::watch;
 
+use super::path::is_listed_name;
 use super::sever::{Cut, Severable};
 use super::{
-    MAX_EMPTY_REPLIES, MAX_LISTING_ENTRIES, MAX_LISTING_NAME_BYTES, MAX_NAME_LEN, MAX_PACKET_LEN,
-    MAX_PATH_LEN, RemotePath, SftpError, SftpOptions,
+    JobLimits, MAX_EMPTY_REPLIES, MAX_LISTING_ENTRIES, MAX_LISTING_NAME_BYTES, MAX_PACKET_LEN,
+    MAX_PATH_LEN, RemotePath, SftpError, SftpOptions, check_new_name,
 };
 
 /// What an entry is, from the file type in its permissions.
@@ -227,6 +228,31 @@ impl SftpClient {
         found(reply.await.map(|reply| reply.attrs))
     }
 
+    /// Makes the folder `name` in `parent`, with the server's default permissions. Anything of
+    /// that name, a link included, is [`SftpError::NameExists`].
+    pub async fn create_folder(&self, parent: &RemotePath, name: &str) -> Result<(), SftpError> {
+        check_new_name(name)?;
+        let path = parent.join(name.as_bytes())?;
+        self.require_free(&path).await?;
+        let attrs = FileAttributes::empty();
+        self.request(self.inner.raw.mkdir(path.as_bytes().to_vec(), attrs))
+            .await?;
+        Ok(())
+    }
+
+    /// Gives `from` another name in the same folder; a link itself is renamed. Never replaces:
+    /// anything of the new name is [`SftpError::NameExists`]. That is checked before the request,
+    /// because servers differ.
+    pub async fn rename(&self, from: &RemotePath, new_name: &str) -> Result<(), SftpError> {
+        check_new_name(new_name)?;
+        let folder = from.parent().ok_or(SftpError::InvalidPath)?;
+        let to = folder.join(new_name.as_bytes())?;
+        self.require_free(&to).await?;
+        let (from, to) = (from.as_bytes().to_vec(), to.as_bytes().to_vec());
+        self.request(self.inner.raw.rename(from, to)).await?;
+        Ok(())
+    }
+
     /// Whether the channel is gone.
     pub fn is_lost(&self) -> bool {
         self.inner.cut.is_cut() || self.inner.gone.has_changed().is_err()
@@ -266,9 +292,35 @@ impl SftpClient {
         RemotePath::new(first.ok_or(SftpError::InvalidPath)?.filename.into_bytes())
     }
 
+    /// The limits every job of this client keeps.
+    pub(super) fn limits(&self) -> JobLimits {
+        self.inner.options.limits
+    }
+
+    /// Removes anything but a folder; a link itself.
+    pub(super) async fn remove_file(&self, path: &RemotePath) -> Result<(), SftpError> {
+        self.request(self.inner.raw.remove(path.as_bytes().to_vec()))
+            .await?;
+        Ok(())
+    }
+
+    /// Removes an empty folder.
+    pub(super) async fn remove_folder(&self, path: &RemotePath) -> Result<(), SftpError> {
+        self.request(self.inner.raw.rmdir(path.as_bytes().to_vec()))
+            .await?;
+        Ok(())
+    }
+
+    async fn require_free(&self, path: &RemotePath) -> Result<(), SftpError> {
+        match self.lstat(path).await? {
+            Some(_) => Err(SftpError::NameExists),
+            None => Ok(()),
+        }
+    }
+
     /// Opens a folder in a task of its own: should the caller give up while the reply is under way,
     /// the task still receives the handle and, as nobody takes it, drops and so closes it.
-    async fn open_folder(&self, path: &RemotePath) -> Result<OpenHandle, SftpError> {
+    pub(super) async fn open_folder(&self, path: &RemotePath) -> Result<OpenHandle, SftpError> {
         let client = self.clone();
         let path = path.as_bytes().to_vec();
         let runtime = tokio::runtime::Handle::current();
@@ -287,6 +339,22 @@ impl SftpClient {
             self.close();
             Err(SftpError::Lost)
         })
+    }
+
+    /// The next entries of an open folder, as the server sent them; `None` at its end.
+    pub(super) async fn read_batch(
+        &self,
+        folder: &OpenHandle,
+    ) -> Result<Option<Vec<File>>, SftpError> {
+        self.request(async {
+            match self.inner.raw.readdir(folder.handle.clone()).await {
+                Err(ReplyError::Status(status)) if status.status_code == StatusCode::Eof => {
+                    Ok(None)
+                }
+                reply => reply.map(|reply| Some(reply.files)),
+            }
+        })
+        .await
     }
 
     /// A server says "not there" (or only "failed") when asked to open a file as a folder.
@@ -318,25 +386,16 @@ impl SftpClient {
         let mut name_bytes = 0;
         let mut empty_replies = 0;
         while !listing.truncated {
-            let reply = self.request(async {
-                match self.inner.raw.readdir(folder.handle.clone()).await {
-                    Err(ReplyError::Status(status)) if status.status_code == StatusCode::Eof => {
-                        Ok(None)
-                    }
-                    reply => reply.map(Some),
-                }
-            });
-            let Some(reply) = reply.await? else { break };
+            let Some(files) = self.read_batch(&folder).await? else {
+                break;
+            };
             let before = listing.entries.len();
-            for file in reply.files {
+            for file in files {
                 let name = file.filename.into_bytes();
                 if matches!(name.as_slice(), b"." | b"..") {
                     continue;
                 }
-                if name.is_empty()
-                    || name.len() > MAX_NAME_LEN
-                    || name.iter().any(|b| matches!(b, b'/' | 0))
-                {
+                if !is_listed_name(&name) {
                     listing.left_out += 1;
                     continue;
                 }
@@ -377,7 +436,7 @@ fn found(reply: Result<FileAttributes, SftpError>) -> Result<Option<Stat>, SftpE
 }
 
 /// A handle that is open on the server. Dropping it sends `close` from a task of its own.
-struct OpenHandle {
+pub(super) struct OpenHandle {
     client: SftpClient,
     handle: SftpHandle,
     runtime: tokio::runtime::Handle,

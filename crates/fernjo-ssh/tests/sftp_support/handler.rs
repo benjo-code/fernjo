@@ -1,0 +1,362 @@
+//! The server side of the fake: one request at a time, against the tree in memory.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use russh_sftp::protocol::{
+    Attrs, File, FileAttributes, Handle, Name, SftpHandle, SftpString, Status, StatusCode,
+};
+use russh_sftp::server::{self, StatusReply};
+use tokio::sync::mpsc;
+
+use super::tree::{
+    Content, FILE, FOLDER, Node, Tree, children, file, join, parent, resolve, with_mode,
+};
+use super::{BATCH, Behaviour, HOME, MAX_PACKET_LEN, MTIME, Op};
+
+/// An open folder: what is still to be sent, and the replies so far.
+#[derive(Default)]
+struct Open {
+    pending: VecDeque<File>,
+    replies: usize,
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    pub(super) tree: Tree,
+    handles: HashMap<Vec<u8>, Open>,
+    pub(super) opened: u64,
+    pub(super) readdirs: u64,
+    /// Changes of the tree that were carried out, in order.
+    pub(super) changes: Vec<String>,
+}
+
+impl State {
+    pub(super) fn new(tree: Tree) -> Self {
+        Self {
+            tree,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn open_handles(&self) -> usize {
+        self.handles.len()
+    }
+
+    fn changed(&mut self, what: &str, path: &[u8]) {
+        let path = String::from_utf8_lossy(path);
+        self.changes.push(format!("{what} {path}"));
+    }
+}
+
+pub(super) fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn status(code: StatusCode) -> StatusReply {
+    StatusReply::new(code)
+}
+
+fn done(id: u32) -> Result<Status, StatusReply> {
+    Ok(Status {
+        id,
+        status_code: StatusCode::Ok,
+        error_message: "Ok".to_owned(),
+        language_tag: "en-US".to_owned(),
+    })
+}
+
+/// The server side of one connection.
+pub(super) struct Server {
+    pub(super) state: Arc<Mutex<State>>,
+    pub(super) behaviours: Vec<Behaviour>,
+    /// Bytes the relay hands to the client as they are: replies the protocol cannot express.
+    pub(super) raw: mpsc::UnboundedSender<Vec<u8>>,
+}
+
+impl Server {
+    fn has(&self, wanted: impl Fn(&Behaviour) -> bool) -> bool {
+        self.behaviours.iter().any(wanted)
+    }
+
+    async fn gate(&self, op: Op) {
+        if self.has(|b| matches!(b, Behaviour::Stall(stalled) if *stalled == op)) {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    fn permitted(&self, path: &[u8]) -> Result<(), StatusReply> {
+        if self.has(|b| matches!(b, Behaviour::Refuse(refused) if refused == path)) {
+            return Err(status(StatusCode::PermissionDenied));
+        }
+        Ok(())
+    }
+
+    fn attrs(&self, id: u32, path: &[u8], follow: bool) -> Result<Attrs, StatusReply> {
+        let state = lock(&self.state);
+        let key = resolve(&state.tree, HOME.as_bytes(), path, follow, 0)
+            .ok_or_else(|| status(StatusCode::NoSuchFile))?;
+        Ok(Attrs {
+            id,
+            attrs: state.tree[&key].attrs(),
+        })
+    }
+}
+
+fn names(id: u32, files: Vec<File>) -> Result<Name, StatusReply> {
+    Ok(Name { id, files })
+}
+
+impl server::Handler for Server {
+    type Error = StatusReply;
+
+    fn unimplemented(&self) -> Self::Error {
+        status(StatusCode::OpUnsupported)
+    }
+
+    async fn realpath(&mut self, id: u32, path: SftpString) -> Result<Name, Self::Error> {
+        self.gate(Op::Realpath).await;
+        for behaviour in &self.behaviours {
+            if let Behaviour::Realpath(answer) = behaviour {
+                return names(id, vec![file(answer.clone(), FileAttributes::default())]);
+            }
+        }
+        let state = lock(&self.state);
+        let key = resolve(&state.tree, HOME.as_bytes(), path.as_bytes(), true, 0)
+            .ok_or_else(|| status(StatusCode::NoSuchFile))?;
+        names(id, vec![file(key, FileAttributes::default())])
+    }
+
+    async fn stat(&mut self, id: u32, path: SftpString) -> Result<Attrs, Self::Error> {
+        self.gate(Op::Stat).await;
+        self.attrs(id, path.as_bytes(), true)
+    }
+
+    async fn lstat(&mut self, id: u32, path: SftpString) -> Result<Attrs, Self::Error> {
+        self.gate(Op::Lstat).await;
+        self.attrs(id, path.as_bytes(), false)
+    }
+
+    async fn opendir(&mut self, id: u32, path: SftpString) -> Result<Handle, Self::Error> {
+        self.gate(Op::Opendir).await;
+        for behaviour in &self.behaviours {
+            if let Behaviour::SlowOpen(delay) = behaviour {
+                tokio::time::sleep(*delay).await;
+            }
+        }
+        let mut state = lock(&self.state);
+        let key = resolve(&state.tree, HOME.as_bytes(), path.as_bytes(), true, 0)
+            .ok_or_else(|| status(StatusCode::NoSuchFile))?;
+        let node = &state.tree[&key];
+        if !matches!(node.content, Content::Folder) {
+            return Err(status(StatusCode::NoSuchFile));
+        }
+        if node.mode & 0o400 == 0 {
+            return Err(status(StatusCode::PermissionDenied));
+        }
+        let raw_entries = self.behaviours.iter().find_map(|b| match b {
+            Behaviour::Entries(entries) => Some(entries),
+            _ => None,
+        });
+        let mut pending: VecDeque<File> = match raw_entries {
+            Some(entries) => entries
+                .iter()
+                .map(|(name, mode)| file(name.clone(), with_mode(*mode)))
+                .collect(),
+            None => children(&state.tree, &key),
+        };
+        if self.has(|b| matches!(b, Behaviour::UntypedListing)) {
+            for entry in &mut pending {
+                entry.attrs = FileAttributes::default();
+            }
+        }
+        if self.has(|b| matches!(b, Behaviour::FollowingListing)) {
+            for entry in &mut pending {
+                let name = entry.filename.as_bytes();
+                if let Some(target) = resolve(&state.tree, &key, name, true, 0) {
+                    entry.attrs = state.tree[&target].attrs();
+                }
+            }
+        }
+        state.opened += 1;
+        let handle = state.opened.to_string().into_bytes();
+        let open = Open {
+            pending,
+            replies: 0,
+        };
+        state.handles.insert(handle.clone(), open);
+        Ok(Handle {
+            id,
+            handle: SftpHandle::from(handle),
+        })
+    }
+
+    async fn readdir(&mut self, id: u32, handle: SftpHandle) -> Result<Name, Self::Error> {
+        self.gate(Op::Readdir).await;
+        lock(&self.state).readdirs += 1;
+        let mut batch = BATCH;
+        for behaviour in &self.behaviours {
+            match behaviour {
+                Behaviour::OversizePacket => {
+                    let mut packet = (MAX_PACKET_LEN + 1).to_be_bytes().to_vec();
+                    packet.extend_from_slice(&[0; 64]);
+                    let _ = self.raw.send(packet);
+                    std::future::pending::<()>().await;
+                }
+                Behaviour::SlowListing(delay) => {
+                    tokio::time::sleep(*delay).await;
+                    batch = 1;
+                }
+                _ => {}
+            }
+        }
+        let mut state = lock(&self.state);
+        let open = state
+            .handles
+            .get_mut(handle.as_bytes())
+            .ok_or_else(|| status(StatusCode::Failure))?;
+        let reply = open.replies;
+        open.replies += 1;
+        let made_up = |name: String| file(name, with_mode(FILE | 0o644));
+        for behaviour in &self.behaviours {
+            match behaviour {
+                Behaviour::EndlessListing => {
+                    let first = reply * BATCH;
+                    return names(
+                        id,
+                        (first..first + BATCH)
+                            .map(|n| made_up(format!("f{n}")))
+                            .collect(),
+                    );
+                }
+                Behaviour::EmptyReplies => {
+                    let dots = [".", ".."].map(|n| made_up(n.to_owned()));
+                    let files = if reply % 2 == 0 {
+                        Vec::new()
+                    } else {
+                        dots.to_vec()
+                    };
+                    return names(id, files);
+                }
+                Behaviour::GappedListing { empty, rounds } => {
+                    return if reply >= rounds * (empty + 1) {
+                        Err(status(StatusCode::Eof))
+                    } else if reply % (empty + 1) == *empty {
+                        names(id, vec![made_up(format!("f{reply}"))])
+                    } else {
+                        names(id, Vec::new())
+                    };
+                }
+                _ => {}
+            }
+        }
+        if open.pending.is_empty() {
+            return Err(status(StatusCode::Eof));
+        }
+        let count = batch.min(open.pending.len());
+        names(id, open.pending.drain(..count).collect())
+    }
+
+    async fn close(&mut self, id: u32, handle: SftpHandle) -> Result<Status, Self::Error> {
+        self.gate(Op::Close).await;
+        match lock(&self.state).handles.remove(handle.as_bytes()) {
+            Some(_) => done(id),
+            None => Err(status(StatusCode::Failure)),
+        }
+    }
+
+    /// Removes anything but a folder; a link itself.
+    async fn remove(&mut self, id: u32, filename: SftpString) -> Result<Status, Self::Error> {
+        self.gate(Op::Remove).await;
+        self.permitted(filename.as_bytes())?;
+        let mut state = lock(&self.state);
+        let key = existing(&state.tree, filename.as_bytes())?;
+        if matches!(state.tree[&key].content, Content::Folder) {
+            return Err(status(StatusCode::Failure));
+        }
+        state.tree.remove(&key);
+        state.changed("remove", &key);
+        done(id)
+    }
+
+    /// Removes an empty folder.
+    async fn rmdir(&mut self, id: u32, path: SftpString) -> Result<Status, Self::Error> {
+        self.gate(Op::Rmdir).await;
+        self.permitted(path.as_bytes())?;
+        let mut state = lock(&self.state);
+        let key = existing(&state.tree, path.as_bytes())?;
+        let empty = children(&state.tree, &key).is_empty();
+        if !matches!(state.tree[&key].content, Content::Folder) || !empty {
+            return Err(status(StatusCode::Failure));
+        }
+        state.tree.remove(&key);
+        state.changed("rmdir", &key);
+        done(id)
+    }
+
+    async fn mkdir(
+        &mut self,
+        id: u32,
+        path: SftpString,
+        _attrs: FileAttributes,
+    ) -> Result<Status, Self::Error> {
+        self.gate(Op::Mkdir).await;
+        self.permitted(path.as_bytes())?;
+        let mut state = lock(&self.state);
+        let key = vacant(&state.tree, path.as_bytes())?;
+        let folder = Node {
+            mode: FOLDER | 0o755,
+            mtime: MTIME,
+            content: Content::Folder,
+        };
+        state.tree.insert(key.clone(), folder);
+        state.changed("mkdir", &key);
+        done(id)
+    }
+
+    /// Never replaces, like OpenSSH.
+    async fn rename(
+        &mut self,
+        id: u32,
+        oldpath: SftpString,
+        newpath: SftpString,
+    ) -> Result<Status, Self::Error> {
+        self.gate(Op::Rename).await;
+        self.permitted(oldpath.as_bytes())?;
+        let mut state = lock(&self.state);
+        let from = existing(&state.tree, oldpath.as_bytes())?;
+        let to = vacant(&state.tree, newpath.as_bytes())?;
+        let below = join(&from, b"");
+        let moved: Vec<Vec<u8>> = state
+            .tree
+            .keys()
+            .filter(|key| **key == from || key.starts_with(&below))
+            .cloned()
+            .collect();
+        for key in moved {
+            if let Some(node) = state.tree.remove(&key) {
+                let new = [to.as_slice(), &key[from.len()..]].concat();
+                state.tree.insert(new, node);
+            }
+        }
+        state.changed("rename", &from);
+        done(id)
+    }
+}
+
+/// The key of what is at `path`, a link itself.
+fn existing(tree: &Tree, path: &[u8]) -> Result<Vec<u8>, StatusReply> {
+    resolve(tree, HOME.as_bytes(), path, false, 0).ok_or_else(|| status(StatusCode::NoSuchFile))
+}
+
+/// The key a new entry at `path` gets: its folder is there and the name is free.
+fn vacant(tree: &Tree, path: &[u8]) -> Result<Vec<u8>, StatusReply> {
+    let folder = resolve(tree, HOME.as_bytes(), &parent(path), true, 0)
+        .ok_or_else(|| status(StatusCode::NoSuchFile))?;
+    let name = path.rsplit(|b| *b == b'/').next().unwrap_or_default();
+    let key = join(&folder, name);
+    if !matches!(tree[&folder].content, Content::Folder) || tree.contains_key(&key) {
+        return Err(status(StatusCode::Failure));
+    }
+    Ok(key)
+}

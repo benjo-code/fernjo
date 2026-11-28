@@ -1,0 +1,550 @@
+//! New folder, rename and delete against the in-process fake server (runs everywhere, CI
+//! included). The server is untrusted: delete must stay inside what was selected.
+
+mod sftp_support;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use fernjo_ssh::sftp::{
+    Ending, JobHooks, JobLimits, Outcome, RemotePath, SftpClient, SftpError, SftpOptions, delete,
+};
+use sftp_support::{Behaviour, Control, Fake, Hooks, Op, start};
+use tokio::time::{sleep, timeout};
+
+const WAIT: Duration = Duration::from_secs(10);
+
+fn path(text: &str) -> RemotePath {
+    RemotePath::new(text.as_bytes().to_vec()).unwrap()
+}
+
+fn short() -> SftpOptions {
+    SftpOptions {
+        request_timeout: Duration::from_secs(1),
+        ..SftpOptions::default()
+    }
+}
+
+fn limited(limits: JobLimits) -> SftpOptions {
+    SftpOptions {
+        limits,
+        ..SftpOptions::default()
+    }
+}
+
+async fn run(client: &SftpClient, targets: &[&str], hooks: &Hooks) -> Outcome {
+    let targets: Vec<_> = targets.iter().map(|t| path(t)).collect();
+    timeout(WAIT, delete(client, &targets, hooks))
+        .await
+        .expect("the job ends")
+}
+
+fn done_without_report(outcome: &Outcome) {
+    assert_eq!(outcome.ending, Ending::Done);
+    assert_eq!(outcome.report.lines, Vec::<String>::new());
+    assert_eq!(outcome.report.more, 0);
+}
+
+/// 5 items, 4 levels and 15 bytes of names below `/d/tree`.
+fn tree() -> Fake {
+    Fake::new()
+        .file("/d/tree/a", b"1".to_vec())
+        .file("/d/tree/sub/deeper/b", b"2".to_vec())
+}
+
+/// A folder to delete with links in and next to it, and what the links point to.
+fn linked() -> Fake {
+    Fake::new()
+        .file("/keep/file", b"kept".to_vec())
+        .file("/keep/folder/c", b"kept too".to_vec())
+        .file("/d/tree/a", b"1".to_vec())
+        .file("/d/tree/sub/deeper/b", b"2".to_vec())
+        .link("/d/tree/file-link", "/keep/file")
+        .link("/d/tree/sub/folder-link", "/keep/folder")
+        .link("/d/top-link", "/keep/folder")
+}
+
+fn assert_kept(control: &Control) {
+    assert_eq!(control.read("/keep/file"), Some(b"kept".to_vec()));
+    assert_eq!(control.read("/keep/folder/c"), Some(b"kept too".to_vec()));
+}
+
+#[tokio::test]
+async fn new_folder_and_rename_refuse_existing_names() {
+    let fake = Fake::new()
+        .file("/d/a", b"abc".to_vec())
+        .dir("/d/sub")
+        .link("/d/dangling", "gone");
+    let (client, control) = start(fake, short()).await;
+    let folder = path("/d");
+    let a = path("/d/a");
+    let before = control.paths();
+
+    for taken in ["a", "sub", "dangling"] {
+        let created = client.create_folder(&folder, taken).await;
+        assert_eq!(created, Err(SftpError::NameExists), "{taken}");
+        let renamed = client.rename(&a, taken).await;
+        assert_eq!(renamed, Err(SftpError::NameExists), "{taken}");
+    }
+    for unusable in ["", ".", "..", "x/y", "x\0"] {
+        let created = client.create_folder(&folder, unusable).await;
+        assert_eq!(created, Err(SftpError::InvalidName), "{unusable:?}");
+        let renamed = client.rename(&a, unusable).await;
+        assert_eq!(renamed, Err(SftpError::InvalidName), "{unusable:?}");
+    }
+    assert_eq!(
+        client.rename(&path("/"), "x").await,
+        Err(SftpError::InvalidPath)
+    );
+    assert_eq!(control.paths(), before);
+    assert_eq!(control.changes(), Vec::<String>::new());
+
+    client.create_folder(&folder, "new é").await.unwrap();
+    assert!(control.exists("/d/new é"));
+    client.rename(&a, "b").await.unwrap();
+    assert!(!control.exists("/d/a"));
+    assert_eq!(control.read("/d/b"), Some(b"abc".to_vec()));
+    client.rename(&path("/d/sub"), "moved").await.unwrap();
+    assert!(control.exists("/d/moved"));
+    assert_eq!(
+        client.rename(&a, "c").await,
+        Err(SftpError::NotFound),
+        "what is not there cannot be renamed"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_new_folder_or_rename_says_why() {
+    let fake = Fake::new()
+        .file("/d/a", b"abc".to_vec())
+        .behaviour(Behaviour::Refuse(b"/d/new".to_vec()))
+        .behaviour(Behaviour::Refuse(b"/d/a".to_vec()));
+    let (client, _control) = start(fake, short()).await;
+
+    assert_eq!(
+        client.create_folder(&path("/d"), "new").await,
+        Err(SftpError::PermissionDenied)
+    );
+    assert_eq!(
+        client.rename(&path("/d/a"), "b").await,
+        Err(SftpError::PermissionDenied)
+    );
+}
+
+#[tokio::test]
+async fn delete_removes_inside_out_and_never_follows_a_link() {
+    let (client, control) = start(linked(), short()).await;
+    let hooks = Arc::new(Hooks::new());
+
+    // Spawned: a job's future has to be `Send`.
+    let job = tokio::spawn({
+        let client = client.clone();
+        let hooks = hooks.clone();
+        async move {
+            let targets = [path("/d/tree"), path("/d/top-link")];
+            delete(&client, &targets, &*hooks).await
+        }
+    });
+    let outcome = timeout(WAIT, job).await.expect("the job ends").unwrap();
+
+    done_without_report(&outcome);
+    assert!(!control.exists("/d/tree"));
+    assert!(!control.exists("/d/top-link"));
+    assert_kept(&control);
+    // The fake refuses to remove a folder that is not empty; the order shows it too.
+    let changes = control.changes();
+    assert_eq!(changes.len(), 8, "{changes:?}");
+    let at = |change: &str| changes.iter().position(|c| c == change).expect(change);
+    assert!(at("remove /d/tree/sub/deeper/b") < at("rmdir /d/tree/sub/deeper"));
+    assert!(at("rmdir /d/tree/sub/deeper") < at("rmdir /d/tree/sub"));
+    assert!(at("remove /d/tree/sub/folder-link") < at("rmdir /d/tree/sub"));
+    assert!(at("rmdir /d/tree/sub") < at("rmdir /d/tree"));
+    assert!(changes.contains(&"remove /d/top-link".to_owned()));
+
+    let last = hooks.progressed().pop().expect("progress was reported");
+    assert_eq!((last.files_done, last.files_total), (8, 8));
+    assert_eq!((last.bytes_done, last.bytes_total), (0, 0));
+    assert!(
+        hooks
+            .progressed()
+            .iter()
+            .any(|p| p.current == "folder-link")
+    );
+    assert_eq!(control.open_handles(), 0);
+}
+
+#[tokio::test]
+async fn a_listing_that_follows_links_does_not_make_delete_follow_them() {
+    let fake = linked().behaviour(Behaviour::FollowingListing);
+    let (client, control) = start(fake, short()).await;
+
+    let outcome = run(&client, &["/d/tree"], &Hooks::new()).await;
+
+    done_without_report(&outcome);
+    assert!(!control.exists("/d/tree"));
+    assert_kept(&control);
+}
+
+#[tokio::test]
+async fn a_job_above_a_limit_changes_nothing() {
+    let exact = JobLimits {
+        items: 5,
+        depth: 4,
+        name_bytes: 15,
+    };
+    let default = JobLimits::default();
+    for limits in [
+        JobLimits {
+            items: 3,
+            ..default
+        },
+        JobLimits {
+            depth: 2,
+            ..default
+        },
+        JobLimits {
+            name_bytes: 10,
+            ..default
+        },
+        JobLimits { items: 4, ..exact },
+        JobLimits { depth: 3, ..exact },
+        JobLimits {
+            name_bytes: 14,
+            ..exact
+        },
+    ] {
+        let (client, control) = start(tree(), limited(limits)).await;
+        let before = control.paths();
+
+        let outcome = run(&client, &["/d/tree"], &Hooks::new()).await;
+
+        assert_eq!(
+            outcome.ending,
+            Ending::Failed(SftpError::JobTooLarge),
+            "{limits:?}"
+        );
+        assert_eq!(control.paths(), before);
+        assert_eq!(control.changes(), Vec::<String>::new());
+        assert!(!client.is_lost());
+    }
+
+    let (client, control) = start(tree(), limited(exact)).await;
+    done_without_report(&run(&client, &["/d/tree"], &Hooks::new()).await);
+    assert!(!control.exists("/d/tree"));
+}
+
+#[tokio::test]
+async fn the_limits_count_over_all_selected_entries() {
+    let fake = Fake::new()
+        .file("/d/a", Vec::new())
+        .file("/d/b", Vec::new());
+    let limits = JobLimits {
+        items: 1,
+        ..JobLimits::default()
+    };
+    let (client, control) = start(fake, limited(limits)).await;
+
+    let outcome = run(&client, &["/d/a", "/d/b"], &Hooks::new()).await;
+
+    assert_eq!(outcome.ending, Ending::Failed(SftpError::JobTooLarge));
+    assert_eq!(control.changes(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn an_endless_listing_makes_the_job_too_large() {
+    let fake = Fake::new().dir("/d").behaviour(Behaviour::EndlessListing);
+    let limits = JobLimits {
+        items: 1_000,
+        ..JobLimits::default()
+    };
+    let (client, control) = start(fake, limited(limits)).await;
+
+    let outcome = run(&client, &["/d"], &Hooks::new()).await;
+
+    assert_eq!(outcome.ending, Ending::Failed(SftpError::JobTooLarge));
+    assert_eq!(control.changes(), Vec::<String>::new());
+    assert!(control.readdirs() <= 11);
+}
+
+#[tokio::test]
+async fn unusable_names_count_towards_the_limits() {
+    let entries = (0..20).map(|n| (format!("a/{n}").into_bytes(), 0o100644));
+    let default = JobLimits::default();
+    for limits in [
+        JobLimits {
+            items: 5,
+            ..default
+        },
+        JobLimits {
+            name_bytes: 20,
+            ..default
+        },
+    ] {
+        let fake = Fake::new()
+            .dir("/d")
+            .behaviour(Behaviour::Entries(entries.clone().collect()));
+        let (client, _control) = start(fake, limited(limits)).await;
+
+        let outcome = run(&client, &["/d"], &Hooks::new()).await;
+
+        assert_eq!(
+            outcome.ending,
+            Ending::Failed(SftpError::JobTooLarge),
+            "{limits:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_folder_that_never_brings_an_entry_fails_alone() {
+    let fake = Fake::new()
+        .dir("/d/endless")
+        .behaviour(Behaviour::EmptyReplies);
+    let (client, control) = start(fake, short()).await;
+
+    let outcome = run(&client, &["/d/endless"], &Hooks::new()).await;
+
+    assert_eq!(outcome.ending, Ending::Done);
+    assert_eq!(control.readdirs(), 100);
+    assert!(control.exists("/d/endless"));
+    let report = outcome.report.lines.join("\n");
+    assert!(report.contains("/d/endless"), "{report}");
+    assert!(
+        report.contains(&SftpError::ListingFailed.to_string()),
+        "{report}"
+    );
+}
+
+#[tokio::test]
+async fn empty_replies_only_count_in_a_row() {
+    let fake = Fake::new().dir("/d").behaviour(Behaviour::GappedListing {
+        empty: 99,
+        rounds: 3,
+    });
+    let (client, control) = start(fake, short()).await;
+
+    let outcome = run(&client, &["/d"], &Hooks::new()).await;
+
+    // The three made-up files are not in the tree, so removing them fails; the read did not.
+    assert_eq!(outcome.ending, Ending::Done);
+    assert_eq!(control.readdirs(), 301);
+    assert_eq!(outcome.report.lines.len(), 3, "{:?}", outcome.report.lines);
+}
+
+#[tokio::test]
+async fn a_folder_with_an_unusable_name_is_kept_and_reported() {
+    let long = format!("/d/tree/odd/{}", "x".repeat(1025));
+    let fake = Fake::new()
+        .file("/d/tree/a", b"1".to_vec())
+        .file("/d/tree/odd/b", b"2".to_vec())
+        .file(&long, b"3".to_vec())
+        .file("/d/tree/sub/c", b"4".to_vec());
+    let (client, control) = start(fake, short()).await;
+
+    let outcome = run(&client, &["/d/tree"], &Hooks::new()).await;
+
+    assert_eq!(outcome.ending, Ending::Done);
+    assert!(control.exists(&long));
+    assert!(control.exists("/d/tree/odd"));
+    assert!(control.exists("/d/tree"));
+    for gone in ["/d/tree/a", "/d/tree/odd/b", "/d/tree/sub"] {
+        assert!(!control.exists(gone), "{gone}");
+    }
+    // The name that was left out, and the folder that stays because of it; its parent stays
+    // without a further line.
+    let lines = &outcome.report.lines;
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].contains("/d/tree/odd") && lines[0].contains("xxxx"));
+    assert!(lines[1].starts_with("/d/tree/odd"), "{lines:?}");
+    assert!(lines.iter().all(|line| line.len() < 700), "{lines:?}");
+}
+
+#[tokio::test]
+async fn a_path_that_would_be_too_long_is_left_out() {
+    let deep = format!("/d{}", format!("/{}", "y".repeat(1000)).repeat(4));
+    let too_long = format!("{deep}/{}", "z".repeat(100));
+    let fake = Fake::new().file(&too_long, Vec::new());
+    let (client, control) = start(fake, short()).await;
+
+    let outcome = run(&client, &["/d"], &Hooks::new()).await;
+
+    assert_eq!(outcome.ending, Ending::Done);
+    assert!(control.exists(&too_long));
+    assert_eq!(control.changes(), Vec::<String>::new());
+    let lines = &outcome.report.lines;
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines.iter().all(|line| line.len() < 700), "{lines:?}");
+}
+
+#[tokio::test]
+async fn report_lines_show_no_control_characters() {
+    let fake = Fake::new()
+        .file("/d/a\n\u{202e}b", Vec::new())
+        .behaviour(Behaviour::Refuse("/d/a\n\u{202e}b".into()));
+    let (client, _control) = start(fake, short()).await;
+
+    let outcome = run(&client, &["/d"], &Hooks::new()).await;
+
+    let lines = &outcome.report.lines;
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("/d/a\u{fffd}\u{fffd}b"), "{lines:?}");
+}
+
+#[tokio::test]
+async fn a_refused_item_is_reported_and_the_job_goes_on() {
+    let fake = tree().behaviour(Behaviour::Refuse(b"/d/tree/sub/deeper/b".to_vec()));
+    let (client, control) = start(fake, short()).await;
+
+    let outcome = run(&client, &["/d/tree"], &Hooks::new()).await;
+
+    assert_eq!(outcome.ending, Ending::Done);
+    let lines = &outcome.report.lines;
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("/d/tree/sub/deeper/b"), "{lines:?}");
+    assert!(lines[0].contains(&SftpError::PermissionDenied.to_string()));
+    assert!(control.exists("/d/tree/sub/deeper/b"));
+    assert!(!control.exists("/d/tree/a"));
+    assert_eq!(control.changes(), ["remove /d/tree/a"]);
+}
+
+#[tokio::test]
+async fn an_unreadable_folder_is_kept_and_reported() {
+    let fake = tree().mode("/d/tree/sub", 0);
+    let (client, control) = start(fake, short()).await;
+
+    let outcome = run(&client, &["/d/tree"], &Hooks::new()).await;
+
+    assert_eq!(outcome.ending, Ending::Done);
+    assert!(control.exists("/d/tree/sub/deeper/b"));
+    assert_eq!(control.changes(), ["remove /d/tree/a"]);
+    let report = outcome.report.lines.join("\n");
+    assert!(
+        report.contains(&SftpError::PermissionDenied.to_string()),
+        "{report}"
+    );
+}
+
+#[tokio::test]
+async fn targets_that_are_not_there_or_cannot_be_named_are_reported() {
+    let (client, control) = start(tree(), short()).await;
+
+    // `/d/tree/..` would be the folder that holds the selection.
+    let targets = ["/", "/d/tree/..", "/d/tree/sub/.", "/d/none", "/d/tree/a"];
+    let outcome = run(&client, &targets, &Hooks::new()).await;
+
+    assert_eq!(outcome.ending, Ending::Done);
+    assert_eq!(outcome.report.lines.len(), 4, "{:?}", outcome.report.lines);
+    assert_eq!(control.changes(), ["remove /d/tree/a"]);
+}
+
+#[tokio::test]
+async fn an_entry_without_a_type_is_looked_up() {
+    let fake = linked().behaviour(Behaviour::UntypedListing);
+    let (client, control) = start(fake, short()).await;
+
+    let outcome = run(&client, &["/d/tree"], &Hooks::new()).await;
+
+    done_without_report(&outcome);
+    assert!(!control.exists("/d/tree"));
+    assert_kept(&control);
+}
+
+#[tokio::test]
+async fn cancel_stops_a_delete() {
+    let fake = (1..=5).fold(Fake::new(), |fake, n| {
+        fake.file(format!("/d/f{n}"), Vec::new())
+    });
+    let (client, control) = start(fake, short()).await;
+    let hooks = Hooks::new();
+    let cancel = hooks.cancel().clone();
+    let hooks = hooks.on_progress(move |progress| {
+        if progress.files_done == 2 {
+            cancel.cancel();
+        }
+    });
+    let targets = ["/d/f1", "/d/f2", "/d/f3", "/d/f4", "/d/f5"];
+
+    let outcome = run(&client, &targets, &hooks).await;
+
+    assert_eq!(outcome.ending, Ending::Cancelled);
+    assert_eq!(control.changes().len(), 2);
+    let left = targets.iter().filter(|t| control.exists(t)).count();
+    assert_eq!(left, 3);
+    assert!(!client.is_lost());
+}
+
+#[tokio::test]
+async fn a_job_cancelled_before_it_starts_asks_nothing() {
+    let (client, control) = start(tree(), short()).await;
+    let hooks = Hooks::new();
+    hooks.cancel().cancel();
+
+    let outcome = run(&client, &["/d/tree"], &hooks).await;
+
+    assert_eq!(outcome.ending, Ending::Cancelled);
+    assert_eq!(control.opened(), 0);
+    assert_eq!(control.changes(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn cancel_ends_a_job_that_waits_for_the_server() {
+    for stalled in [Op::Lstat, Op::Opendir, Op::Readdir, Op::Remove, Op::Rmdir] {
+        let fake = Fake::new()
+            .file("/d/tree/a", Vec::new())
+            .dir("/d/tree/empty")
+            .behaviour(Behaviour::Stall(stalled));
+        // The default request timeout is far above the test's patience.
+        let (client, _control) = start(fake, SftpOptions::default()).await;
+        let hooks = Hooks::new();
+        let cancel = hooks.cancel().clone();
+        let canceller = tokio::spawn(async move {
+            sleep(Duration::from_millis(100)).await;
+            cancel.cancel();
+        });
+
+        let outcome = run(&client, &["/d/tree"], &hooks).await;
+
+        assert_eq!(outcome.ending, Ending::Cancelled, "{stalled:?}");
+        assert!(!client.is_lost(), "{stalled:?}");
+        canceller.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_cut_connection_fails_the_job() {
+    let (client, control) = start(tree(), short()).await;
+    let control = Arc::new(control);
+    let hooks = Hooks::new().on_progress({
+        let control = control.clone();
+        move |progress| {
+            if progress.files_done == 1 {
+                control.cut();
+            }
+        }
+    });
+
+    let outcome = run(&client, &["/d/tree"], &hooks).await;
+
+    let Ending::Failed(error) = outcome.ending else {
+        panic!("{:?}", outcome.ending);
+    };
+    assert!(error.is_lost(), "{error:?}");
+    assert!(control.exists("/d/tree"));
+}
+
+#[tokio::test]
+async fn a_server_that_falls_silent_fails_the_job() {
+    for stalled in [Op::Lstat, Op::Readdir, Op::Remove] {
+        let fake = tree().behaviour(Behaviour::Stall(stalled));
+        let (client, _control) = start(fake, short()).await;
+
+        let outcome = run(&client, &["/d/tree"], &Hooks::new()).await;
+
+        assert_eq!(
+            outcome.ending,
+            Ending::Failed(SftpError::TimedOut),
+            "{stalled:?}"
+        );
+        assert!(client.is_lost());
+    }
+}
