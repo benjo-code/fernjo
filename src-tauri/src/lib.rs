@@ -178,6 +178,7 @@ pub fn run() {
             import_commands::handlers::import_cancel,
             import_commands::handlers::export_connections,
             import_commands::handlers::export_backup,
+            import_commands::handlers::export_mremoteng,
             sync_commands::handlers::sync_status,
             sync_commands::handlers::sync_setup,
             sync_commands::handlers::sync_pairing_code,
