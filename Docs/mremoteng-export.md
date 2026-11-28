@@ -98,6 +98,7 @@ The dialog shows the name of the saved file and a report, capped like the import
 
 Importing the file (see [DECISIONS.md](DECISIONS.md), "M5 mRemoteNG format facts and mapping" and "M15 mRemoteNG export") gives the same tree shape, order, names, descriptions, hosts and protocols, and per connection the same effective port, user name, password and, for RDP, domain, resolution and colour depth, except:
 
+- **Without passwords** (the default export): the file holds no password, so the import creates no credential. A user name or domain stored only on a credential is missing too, and where a credential's domain would win over the tree's, only the tree's domain (or none) comes back. The report names each connection that has a credential in effect.
 - **Empty here, set above.** mRemoteNG can express "empty, not inherited"; fernjo treats a blank value as unset. A node whose written user name or domain is empty, or that has no password because its credential is a private key, dangling or empty, takes the value of a folder above that has one. Every such node gets the line "has no ... here but its folder has one; fernjo would take the folder's value when importing it" (domain: not on SSH connections).
 - **Not carried:** keepalive, clipboard, private keys.
 - **Removed characters and over-long values** (above): what the file lacks, or what the import cuts or drops, is gone. Each is reported.
@@ -108,7 +109,7 @@ Importing the file (see [DECISIONS.md](DECISIONS.md), "M5 mRemoteNG format facts
 ## Checks
 
 - `cargo test -p fernjo-import` (`tests/export_plan.rs`, `export_write.rs`, `export_roundtrip.rs`).
-- `cargo test -p fernjo-app mremoteng` (the command's plain functions).
+- `cargo test -p fernjo-app` (the command's tests, the no-secret guard and the command count guard).
 - Independent check of a generated file, without fernjo code on the reading side (.NET 10, BouncyCastle; run by hand, never by CI):
 
 ```bash
