@@ -185,7 +185,8 @@ const fn min_node_bytes() -> usize {
             | Value::Hostname => 0,
             // `Container` is a byte shorter, but a folder has `Expanded`
             Value::Type => "Connection".len(),
-            Value::Id => uuid_len(),
+            // 32 hex digits and 4 hyphens
+            Value::Id => 36,
             Value::Protocol => "RDP".len(),
             Value::Port => 1,
             Value::Colors => "Colors16Bit".len(),
@@ -198,13 +199,10 @@ const fn min_node_bytes() -> usize {
     total
 }
 
-/// A node id as text: 32 hex digits and 4 hyphens.
-const fn uuid_len() -> usize {
-    36
-}
-
 /// The file of `plan`, encrypted under `master`, or under mRemoteNG's default key when the plan
 /// holds no password and there is no master password.
+///
+/// The depth and password-count limits are not checked here: `write` relies on `plan` for them.
 ///
 /// # Errors
 /// `MasterPasswordMissing` (a plan with passwords and no master password),
