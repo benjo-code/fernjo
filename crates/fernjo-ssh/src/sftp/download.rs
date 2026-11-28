@@ -445,25 +445,41 @@ impl<'a, H: JobHooks> Job<'a, H> {
         drop(handle);
         drop(file.into_std().await);
 
-        for _ in 0..COMMIT_ATTEMPTS {
+        for attempt in 1..=COMMIT_ATTEMPTS {
             if self.hooks.cancel().is_cancelled() {
                 return Err(SftpError::Cancelled.into());
             }
             match self.commit(temp, &place).await? {
-                Committed::Done(identity) => {
+                Committed::Done {
+                    identity,
+                    left_over,
+                } => {
                     self.written.insert(identity);
                     self.progress.files_done += 1;
                     self.hooks.progress(&self.progress);
                     self.tell_name(item, remote, &name);
+                    if let Some(left_over) = left_over {
+                        let left_over = shown(left_over.to_string_lossy().as_bytes());
+                        self.tell(
+                            remote,
+                            &format!(
+                                "saved, but the temporary file \"{left_over}\" could not be \
+                                 removed."
+                            ),
+                        );
+                    }
                     return Ok(());
                 }
                 Committed::Changed(back) => temp = back,
             }
-            // Something else is there now: decide again, which may ask.
-            place = match self.place(claim, folder, &mut name, Kind::File).await? {
-                Some(place) => place,
-                None => return Err(skipped()),
-            };
+            // Something else is there now: decide again, which may ask. Not after the last try,
+            // whose answer could not count.
+            if attempt < COMMIT_ATTEMPTS {
+                place = match self.place(claim, folder, &mut name, Kind::File).await? {
+                    Some(place) => place,
+                    None => return Err(skipped()),
+                };
+            }
         }
         Err(Stop::Item(
             "Not downloaded, the target kept changing.".to_owned(),

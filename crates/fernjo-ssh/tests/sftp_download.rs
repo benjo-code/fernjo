@@ -520,6 +520,201 @@ async fn a_folder_swapped_while_a_question_is_open_gets_nothing() {
     assert_lines(&outcome, &[("/s/d/a", "link")]);
 }
 
+/// The permission bits of what is at `path`, setuid, setgid and sticky included.
+#[cfg(unix)]
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, bits: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(bits)).unwrap();
+}
+
+/// Hooks that note the mode of the temporary file at every progress report with bytes, and run
+/// `act` once, at the first of them.
+#[cfg(unix)]
+fn watching_temp(
+    hooks: Hooks,
+    folder: &Path,
+    act: impl Fn() + Send + Sync + 'static,
+) -> (Hooks, Arc<std::sync::Mutex<Vec<u32>>>) {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let folder = folder.to_path_buf();
+    let acted = std::sync::atomic::AtomicBool::new(false);
+    let hooks = hooks.on_progress({
+        let seen = seen.clone();
+        move |progress| {
+            if progress.bytes_done == 0 {
+                return;
+            }
+            for entry in fs::read_dir(&folder).unwrap() {
+                let at = entry.unwrap().path();
+                if at.to_string_lossy().ends_with(".fernjo-part") {
+                    seen.lock().unwrap().push(mode(&at));
+                }
+            }
+            if !acted.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                act();
+            }
+        }
+    });
+    (hooks, seen)
+}
+
+/// The temporary file was seen, and nobody but its owner could ever read or write it, nor run it.
+#[cfg(unix)]
+fn assert_private(seen: &std::sync::Mutex<Vec<u32>>) {
+    let seen = seen.lock().unwrap();
+    assert!(!seen.is_empty(), "the temporary file was seen");
+    assert!(
+        seen.iter().all(|mode| mode & !0o600 == 0),
+        "modes while written: {seen:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_replaced_file_keeps_its_permissions() {
+    // The old mode and the new one: setuid, setgid and sticky are never carried over.
+    for (old, kept) in [
+        (0o600, 0o600),
+        (0o755, 0o755),
+        (0o640, 0o640),
+        (0o400, 0o400),
+        // Wider than a new file gets.
+        (0o666, 0o666),
+        (0o4755, 0o755),
+        (0o2750, 0o750),
+        (0o1700, 0o700),
+    ] {
+        let fake = Fake::new().generated("/s/a", MIB);
+        let (client, _control) = start(fake, short()).await;
+        let (_outer, target) = folders();
+        let at = target.join("a");
+        fs::write(&at, b"old").unwrap();
+        set_mode(&at, old);
+        let hooks = Hooks::new().answers([Overwrite::Replace]);
+        let (hooks, seen) = watching_temp(hooks, &target, || {});
+
+        done_without_report(&run(&client, &["/s/a"], &target, &hooks).await);
+
+        assert!(fs::read(&at).unwrap() == generated(MIB), "{old:o}");
+        assert_eq!(mode(&at), kept, "{old:o}");
+        assert_private(&seen);
+    }
+}
+
+/// The bits are those of the file that is replaced, as they are at that moment.
+#[cfg(unix)]
+#[tokio::test]
+async fn permissions_changed_during_a_transfer_are_kept() {
+    let fake = Fake::new().generated("/s/a", MIB);
+    let (client, _control) = start(fake, short()).await;
+    let (_outer, target) = folders();
+    let at = target.join("a");
+    fs::write(&at, b"old").unwrap();
+    set_mode(&at, 0o644);
+    let hooks = Hooks::new().answers([Overwrite::Replace]);
+    let (hooks, _seen) = watching_temp(hooks, &target, {
+        let at = at.clone();
+        move || set_mode(&at, 0o600)
+    });
+
+    done_without_report(&run(&client, &["/s/a"], &target, &hooks).await);
+
+    assert_eq!(mode(&at), 0o600);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_new_file_gets_the_usual_permissions() {
+    let fake = Fake::new().generated("/s/a", MIB);
+    let (client, _control) = start(fake, short()).await;
+    let (_outer, target) = folders();
+    let (hooks, seen) = watching_temp(Hooks::new(), &target, || {});
+
+    done_without_report(&run(&client, &["/s/a"], &target, &hooks).await);
+
+    // What any program's new file gets here.
+    let usual = target.join("usual");
+    fs::write(&usual, b"").unwrap();
+    assert_eq!(mode(&target.join("a")), mode(&usual));
+    assert_private(&seen);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_private_file_that_appears_during_a_transfer_stays_private() {
+    let fake = Fake::new().generated("/s/a", MIB);
+    let (client, _control) = start(fake, short()).await;
+    let (_outer, target) = folders();
+    let at = target.join("a");
+    let hooks = Hooks::new().answers([Overwrite::Replace]);
+    let (hooks, seen) = watching_temp(hooks, &target, {
+        let at = at.clone();
+        move || {
+            fs::write(&at, b"private").unwrap();
+            set_mode(&at, 0o600);
+        }
+    });
+
+    done_without_report(&run(&client, &["/s/a"], &target, &hooks).await);
+
+    assert_eq!(hooks.questions().len(), 1);
+    assert!(fs::read(&at).unwrap() == generated(MIB));
+    assert_eq!(mode(&at), 0o600);
+    assert_private(&seen);
+}
+
+/// Puts another file in place every time it is asked about the one there, and answers "replace".
+#[cfg(unix)]
+struct Fickle {
+    cancel: Cancel,
+    at: PathBuf,
+    spare: PathBuf,
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(unix)]
+impl JobHooks for Fickle {
+    fn progress(&self, _: &Progress) {}
+
+    fn ask_overwrite(&self, _: OverwriteQuestion) -> impl Future<Output = Overwrite> + Send {
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        fs::write(&self.spare, b"another").unwrap();
+        fs::rename(&self.spare, &self.at).unwrap();
+        std::future::ready(Overwrite::Replace)
+    }
+
+    fn cancel(&self) -> &Cancel {
+        &self.cancel
+    }
+}
+
+/// No question is asked whose answer could not count any more.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_target_that_keeps_changing_fails_the_item() {
+    let (client, _control) = start(two_files(), short()).await;
+    let (outer, target) = folders();
+    fs::write(target.join("a"), b"old").unwrap();
+    let hooks = Fickle {
+        cancel: Cancel::default(),
+        at: target.join("a"),
+        spare: outer.path().join("spare"),
+        asked: 0.into(),
+    };
+
+    let outcome = run(&client, &["/s/a"], &target, &hooks).await;
+
+    assert_lines(&outcome, &[("/s/a", "kept changing")]);
+    assert_eq!(hooks.asked.into_inner(), 3);
+    assert_eq!(tree(&target), expected(&[("a", Some(b"another"))]));
+}
+
 fn two_files() -> Fake {
     Fake::new()
         .file("/s/a", b"new a".to_vec())

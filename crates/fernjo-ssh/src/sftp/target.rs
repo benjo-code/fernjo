@@ -1,6 +1,9 @@
 //! The local side of a download: what is where in the chosen folder, the temporary file and the
 //! step that gives it its name. Everything here blocks; a job calls it on tokio's blocking pool.
 //!
+//! On Unix only its owner can open a temporary file while it is written. It gets its mode just
+//! before it takes its name: the permission bits of the file it replaces, or those of a new file.
+//!
 //! The standard library cannot open a file relative to a folder without following links, so a
 //! check and the step after it are two calls: whatever another program on this device puts there
 //! in between is not seen. The server cannot do that; a job never creates a link.
@@ -16,6 +19,11 @@ use super::{Platform, temp_name};
 
 /// Longest name of a temporary file, in bytes.
 const MAX_TEMP_NAME_LEN: usize = 255;
+/// The Unix mode of a temporary file while it does not have its name.
+const PRIVATE_MODE: u32 = 0o600;
+/// The Unix mode a new file is asked for; the system takes away what the user does not give.
+#[cfg(unix)]
+const NEW_FILE_MODE: u32 = 0o666;
 
 /// What the file system reports to tell one file or folder from every other: device and inode on
 /// Unix, the canonical path on Windows.
@@ -52,22 +60,30 @@ pub(super) enum Found {
 }
 
 pub(super) fn look(path: &Path) -> io::Result<Found> {
-    let found = match fs::symlink_metadata(path) {
-        Ok(found) => found,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Found::Nothing),
+    Ok(look_with(path)?.0)
+}
+
+/// [`look`], with what the file system said about the entry, if there is one.
+fn look_with(path: &Path) -> io::Result<(Found, Option<fs::Metadata>)> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok((Found::Nothing, None));
+        }
         Err(error) => return Err(error),
     };
-    let kind = found.file_type();
+    let kind = metadata.file_type();
     // A junction counts as a link.
-    Ok(if kind.is_symlink() {
+    let found = if kind.is_symlink() {
         Found::Link
     } else if kind.is_dir() {
-        Found::Folder(identity(path, &found))
+        Found::Folder(identity(path, &metadata))
     } else if kind.is_file() {
-        Found::File(identity(path, &found))
+        Found::File(identity(path, &metadata))
     } else {
         Found::Special
-    })
+    };
+    Ok((found, Some(metadata)))
 }
 
 /// The name `name`, a result of [`super::local_name`] or [`temp_name`], as the system takes it.
@@ -187,30 +203,111 @@ fn real_name(_folder: &Path, _name: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
+/// A name that is removed again when this is dropped.
+#[derive(Debug)]
+struct Doomed {
+    path: PathBuf,
+    /// `fs::remove_file`, but for tests.
+    remove: fn(&Path) -> io::Result<()>,
+}
+
+impl Drop for Doomed {
+    fn drop(&mut self) {
+        // Best effort; after a rename nothing is there.
+        let _ = (self.remove)(&self.path);
+    }
+}
+
 /// The temporary file of one download. Dropping it removes the file, so no end of a job, also a
 /// dropped future, leaves it behind.
 #[derive(Debug)]
 pub(super) struct TempFile {
-    path: PathBuf,
+    name: Doomed,
+    /// The file itself: its mode is only ever changed through this, never through a path.
+    #[cfg(unix)]
+    handle: fs::File,
+    /// The permission bits a new file gets in this folder.
+    #[cfg(unix)]
+    new_file_bits: u32,
 }
 
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        // Best effort; after a rename nothing is there.
-        let _ = fs::remove_file(&self.path);
+#[cfg(unix)]
+impl TempFile {
+    /// Gives the file the mode it is to have under its name: the permission bits of the file it
+    /// replaces (never setuid, setgid or sticky), or else those of a new file.
+    fn take_mode(&self, replaced: Option<&fs::Metadata>) -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let bits = replaced.map_or(self.new_file_bits, |old| old.mode() & 0o777);
+        self.set_mode(bits)
+    }
+
+    /// Back to the owner alone, for a file that did not get its name after all. Best effort.
+    fn make_private(&self) {
+        let _ = self.set_mode(PRIVATE_MODE);
+    }
+
+    fn set_mode(&self, bits: u32) -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        // A volume that does not keep modes may refuse any change, also one that changes nothing.
+        if self.handle.metadata()?.permissions().mode() & 0o7777 == bits {
+            return Ok(());
+        }
+        self.handle
+            .set_permissions(fs::Permissions::from_mode(bits))
     }
 }
 
+/// Elsewhere a file takes what its folder gives.
+#[cfg(not(unix))]
+impl TempFile {
+    fn take_mode(&self, _replaced: Option<&fs::Metadata>) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn make_private(&self) {}
+}
+
 /// A new, empty temporary file in `folder` for the file that is to be named `name`. It is created
-/// exclusively: never an existing file, never through a link.
+/// exclusively: never an existing file, never through a link. On Unix only its owner can open it.
 pub(super) fn create_temp(folder: &Path, name: &[u8]) -> io::Result<(TempFile, fs::File)> {
+    // What a new file gets here (the umask, or the folder's default ACL) is learnt from one that
+    // stays empty and goes at once.
+    #[cfg(unix)]
+    let new_file_bits = {
+        use std::os::unix::fs::MetadataExt;
+        let (_probe, file) = create_new(folder, name, NEW_FILE_MODE)?;
+        file.metadata()?.mode() & 0o777
+    };
+    let (name, file) = create_new(folder, name, PRIVATE_MODE)?;
+    let temp = TempFile {
+        #[cfg(unix)]
+        handle: file.try_clone()?,
+        #[cfg(unix)]
+        new_file_bits,
+        name,
+    };
+    Ok((temp, file))
+}
+
+/// Creates a file under a fresh temporary name; `mode` counts on Unix only.
+fn create_new(folder: &Path, name: &[u8], mode: u32) -> io::Result<(Doomed, fs::File)> {
     let path = child(folder, &temp_name(name, MAX_TEMP_NAME_LEN))
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidFilename))?;
-    let file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)?;
-    Ok((TempFile { path }, file))
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(mode);
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    let file = options.open(&path)?;
+    let name = Doomed {
+        path,
+        remove: |path| fs::remove_file(path),
+    };
+    Ok((name, file))
 }
 
 /// What a temporary file may take the place of.
@@ -226,9 +323,27 @@ pub(super) enum Approval {
 #[derive(Debug)]
 pub(super) enum Committed {
     /// The file has its name.
-    Done(Identity),
+    Done {
+        identity: Identity,
+        /// The temporary name, if it could not be removed and the file keeps it as a second one.
+        left_over: Option<OsString>,
+    },
     /// Something else is at the name than was approved; the temporary file is handed back.
     Changed(TempFile),
+}
+
+/// Hands `temp` back, private again.
+fn changed(temp: TempFile) -> Result<Committed, Blocked> {
+    temp.make_private();
+    Ok(Committed::Changed(temp))
+}
+
+/// Removes the temporary name of a file that now has its own as well; returns it if it stays.
+fn release(temp: TempFile) -> Option<OsString> {
+    let path = temp.name.path.clone();
+    drop(temp);
+    fs::symlink_metadata(&path).ok()?;
+    path.file_name().map(OsStr::to_os_string)
 }
 
 /// Gives the complete file `temp` the name `path`, if what is there is still what `approval` says.
@@ -241,33 +356,38 @@ pub(super) fn commit(
 ) -> Result<Committed, Blocked> {
     let folder = path.parent().ok_or(Blocked::NotAFolder)?;
     check_folders(root, folder)?;
-    let found = look(path).map_err(Blocked::Io)?;
-    match (approval, found) {
+    let (found, metadata) = look_with(path).map_err(Blocked::Io)?;
+    let left_over = match (approval, found) {
         (_, Found::Nothing) => {
+            temp.take_mode(None).map_err(Blocked::Io)?;
             // A hard link, unlike a rename, never replaces: what appears after the look stays.
-            match fs::hard_link(&temp.path, path) {
-                // Dropping `temp` removes the temporary name.
-                Ok(()) => {}
+            match fs::hard_link(&temp.name.path, path) {
+                Ok(()) => release(temp),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    return Ok(Committed::Changed(temp));
+                    return changed(temp);
                 }
                 // The volume has no hard links.
                 Err(_) => {
                     if look(path).map_err(Blocked::Io)? != Found::Nothing {
-                        return Ok(Committed::Changed(temp));
+                        return changed(temp);
                     }
-                    fs::rename(&temp.path, path).map_err(Blocked::Io)?;
+                    fs::rename(&temp.name.path, path).map_err(Blocked::Io)?;
+                    None
                 }
             }
         }
         (Approval::Replace(approved), Found::File(found)) if *approved == found => {
-            fs::rename(&temp.path, path).map_err(Blocked::Io)?;
+            temp.take_mode(metadata.as_ref()).map_err(Blocked::Io)?;
+            fs::rename(&temp.name.path, path).map_err(Blocked::Io)?;
+            None
         }
-        _ => return Ok(Committed::Changed(temp)),
-    }
-    drop(temp);
+        _ => return changed(temp),
+    };
     match look(path).map_err(Blocked::Io)? {
-        Found::File(identity) => Ok(Committed::Done(identity)),
+        Found::File(identity) => Ok(Committed::Done {
+            identity,
+            left_over,
+        }),
         // Someone else took the name away at once; there is nothing to remember.
         _ => Err(Blocked::Io(io::Error::other(
             "the file was moved away as soon as it was written",
@@ -317,7 +437,7 @@ mod tests {
     fn dropping_a_temporary_file_removes_it() {
         let folder = tempfile::tempdir().unwrap();
         let (temp, file) = create_temp(folder.path(), b"a").unwrap();
-        let path = temp.path.clone();
+        let path = temp.name.path.clone();
         let name = path.file_name().unwrap().to_str().unwrap();
         assert!(name.starts_with("a.") && name.ends_with(".fernjo-part"));
         drop(file);
@@ -327,19 +447,41 @@ mod tests {
     }
 
     #[test]
+    fn a_temporary_name_that_stays_is_told() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let path = root.join("a");
+        let (mut temp, _) = create_temp(root, b"a").unwrap();
+        temp.name.remove = |_| Err(io::ErrorKind::PermissionDenied.into());
+        let part = temp.name.path.clone();
+
+        let done = commit(root, temp, &path, &Approval::New).unwrap();
+
+        let Committed::Done { left_over, .. } = done else {
+            panic!("{done:?}");
+        };
+        assert_eq!(left_over.as_deref(), part.file_name());
+        assert!(part.exists() && path.exists());
+    }
+
+    #[test]
     fn a_commit_never_takes_what_was_not_approved() {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path();
         let path = root.join("a");
         let written = |bytes: &[u8]| {
             let (temp, _) = create_temp(root, b"a").unwrap();
-            fs::write(&temp.path, bytes).unwrap();
+            fs::write(&temp.name.path, bytes).unwrap();
             temp
         };
         let entries = || fs::read_dir(root).unwrap().count();
 
         let done = commit(root, written(b"1"), &path, &Approval::New).unwrap();
-        let Committed::Done(first) = done else {
+        let Committed::Done {
+            identity: first,
+            left_over: None,
+        } = done
+        else {
             panic!("{done:?}");
         };
         assert_eq!(fs::read(&path).unwrap(), b"1");
@@ -354,7 +496,7 @@ mod tests {
         assert_eq!(entries(), 2);
 
         let replaced = commit(root, temp, &path, &Approval::Replace(first)).unwrap();
-        assert!(matches!(replaced, Committed::Done(_)), "{replaced:?}");
+        assert!(matches!(replaced, Committed::Done { .. }), "{replaced:?}");
         assert_eq!(fs::read(&path).unwrap(), b"2");
         assert_eq!(entries(), 1);
 
