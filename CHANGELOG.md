@@ -6,8 +6,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versio
 
 ## [Unreleased]
 
+### Added
+
+- Export for mRemoteNG (milestone 15): "Import, export & backup" can write all connections, or one folder, as a `confCons.xml` for mRemoteNG 1.76. Passwords are left out unless you tick "Include passwords" and set a master password of at least 12 characters; private keys are never exported. A report lists what could not be carried over. Not yet tried with a real mRemoteNG.
+
 ### Changed
 
+- Importing from mRemoteNG now keeps domains also where no password is stored, and a folder's resolution and colour depth when the remote desktops below it inherit them.
 - Linux AppImage: the "Add fernjo to the application menu?" dialog now says that the icon may appear in the start menu and dock only after you log out and in again, and its text no longer has wide gaps.
 
 ## [0.4.0] - 2026-11-28

@@ -160,6 +160,8 @@ In the Export section: "Export for mRemoteNG" opens a small form with the scope 
 Both are needed for the round trip and also affect imports of ordinary mRemoteNG files.
 
 1. **Domain.** The importer drops a node's `Domain` unless a password carries it, although fernjo has had a domain setting since schema 3. It now sets the node's domain setting from its own non-inherited `Domain` (and still puts it on the credential), and the "domain is not imported" report line goes **(call)**.
+
+   **Decided during implementation:** the entry gets no domain when an RDP connection that resolves to it has a different effective domain from the settings (or none), because the credential's domain would beat the connection's own. See `Docs/DECISIONS.md`, "M15 mRemoteNG export".
 2. **Folder resolution and colour depth.** The importer reads these only on RDP connections, so a connection that inherits them from a folder gets the default. A folder now gets its non-inherited value **when an RDP connection below actually inherits it**, directly or through folders that inherit it. An unsupported value is then reported on that folder. Folders whose value nobody inherits stay unset, so a real mRemoteNG file, whose folders all carry some value, does not fill the tree with settings **(call)**.
 
 ## Verification
