@@ -6,12 +6,14 @@
 
 mod client;
 mod error;
+mod local;
 mod path;
 
 use std::time::Duration;
 
 pub use client::{Entry, EntryKind, Listing, SftpClient, Stat};
 pub use error::SftpError;
+pub use local::{LocalName, NameClaims, NameRefusal, Platform, local_name, temp_name};
 pub use path::{RemotePath, check_new_name, display_name};
 
 /// Largest SFTP packet taken from a server.
@@ -20,6 +22,8 @@ const MAX_PACKET_LEN: u32 = 256 * 1024;
 const MAX_PATH_LEN: usize = 4096;
 /// Longest new name, in bytes.
 const MAX_NEW_NAME_LEN: usize = 255;
+/// Longest local name: bytes, on Windows UTF-16 units.
+const MAX_LOCAL_NAME_LEN: usize = 255;
 /// Longest name taken from a listing, in bytes.
 const MAX_NAME_LEN: usize = 1024;
 /// Most entries of one listing.
