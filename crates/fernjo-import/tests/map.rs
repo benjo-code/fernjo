@@ -457,6 +457,134 @@ fn a_folder_that_only_inherits_a_domain_is_not_named_for_it() {
     assert!(p.report.partial.iter().all(|l| !l.text.contains(NO_DOMAIN)));
 }
 
+/// An RDP connection that takes its password and user name from above, with its own domain.
+fn rdp_with_domain(name: &str, domain: &str) -> RawNode {
+    let mut n = domained(inheriting(conn(name, "RDP", "h")), domain);
+    n.inherit.domain = false;
+    n
+}
+
+fn entry_domains(p: &ImportPlan) -> Vec<Option<&str>> {
+    p.entries
+        .iter()
+        .map(|e| e.entry.domain.as_deref())
+        .collect()
+}
+
+#[test]
+fn an_rdp_domain_of_its_own_takes_the_domain_off_the_inherited_entry() {
+    let f = pw(folder("F", vec![rdp_with_domain("r", "B")]), "u", "A", "pw");
+    let p = run(vec![f]);
+    // a domain on the entry would beat the connection's own when connecting
+    assert_eq!(entry_domains(&p), [None]);
+    let e = &p.entries[0];
+    assert_eq!(e.entry.username.as_deref(), Some("u"));
+    assert_eq!(e.entry.name, "u@A");
+    assert_eq!(password_of(e), "pw");
+    let f = &children(&p.folder)[0];
+    assert_eq!(f.settings.domain.as_deref(), Some("A"));
+    assert_eq!(f.settings.credential, Some(e.id));
+    let r = &children(f)[0];
+    assert_eq!(r.settings.domain.as_deref(), Some("B"));
+    assert_eq!(r.settings.credential, None);
+}
+
+#[test]
+fn ssh_connections_and_folders_with_another_domain_leave_the_entry_domain() {
+    let mut shell = domained(inheriting(ssh("s")), "B");
+    shell.inherit.domain = false;
+    let mut sub = domained(
+        inheriting(folder("Sub", vec![inheriting(ssh("below"))])),
+        "C",
+    );
+    sub.inherit.domain = false;
+    let f = pw(folder("F", vec![shell, sub]), "u", "A", "pw");
+    let p = run(vec![f]);
+    assert_eq!(entry_domains(&p), [Some("A")]);
+}
+
+#[test]
+fn rdp_connections_with_the_same_effective_domain_leave_the_entry_domain() {
+    // an own password brings its own entry, whatever the folder's one says
+    let own = pw(conn("own", "RDP", "h"), "u", "B", "pw2");
+    let f = pw(
+        folder(
+            "F",
+            vec![
+                inheriting(conn("inherits", "RDP", "h")),
+                rdp_with_domain("same", "A"),
+                rdp_with_domain("padded", " A "),
+                inheriting(folder("Sub", vec![inheriting(conn("deep", "RDP", "h"))])),
+                own,
+            ],
+        ),
+        "u",
+        "A",
+        "pw",
+    );
+    let p = run(vec![f]);
+    assert_eq!(entry_domains(&p), [Some("A"), Some("B")]);
+}
+
+#[test]
+fn a_domain_inherited_from_a_folder_between_counts_too() {
+    let mut between = domained(
+        inheriting(folder("Between", vec![inheriting(conn("r", "RDP", "h"))])),
+        "B",
+    );
+    between.inherit.domain = false;
+    let p = run(vec![pw(folder("F", vec![between]), "u", "A", "pw")]);
+    assert_eq!(entry_domains(&p), [None]);
+}
+
+#[test]
+fn a_blank_rdp_domain_counts_as_another_one() {
+    // fernjo reads a blank setting as no domain, so the entry must not bring one back
+    let f = pw(
+        folder("F", vec![rdp_with_domain("r", "  ")]),
+        "u",
+        "A",
+        "pw",
+    );
+    assert_eq!(entry_domains(&run(vec![f])), [None]);
+}
+
+#[test]
+fn one_conflict_takes_the_domain_off_a_shared_entry() {
+    let first = pw(
+        folder("One", vec![inheriting(conn("r", "RDP", "h"))]),
+        "u",
+        "A",
+        "pw",
+    );
+    let second = pw(
+        folder("Two", vec![rdp_with_domain("r", "B")]),
+        "u",
+        "A",
+        "pw",
+    );
+    let other = pw(
+        folder("Other", vec![inheriting(conn("r", "RDP", "h"))]),
+        "u",
+        "C",
+        "pw",
+    );
+    // a later holder of the shared entry does not put the domain back
+    let third = pw(conn("later", "RDP", "h"), "u", "A", "pw");
+    let p = run(vec![first, second, other, third]);
+    assert_eq!(entry_domains(&p), [None, Some("C")]);
+    assert_eq!(p.entries[0].entry.name, "u@A");
+    assert_eq!(p.report.counts.credentials, 2);
+    assert_eq!(p.report.counts.shared_credentials, 1);
+    let top = children(&p.folder);
+    // every other user of the entry has the domain as a setting, its own or inherited
+    for holder in [&top[0], &top[1], &top[3]] {
+        assert_eq!(holder.settings.credential, Some(p.entries[0].id));
+        assert_eq!(holder.settings.domain.as_deref(), Some("A"));
+    }
+    assert_eq!(children(&top[0])[0].settings.domain, None);
+}
+
 fn rdp_inheriting_display() -> RawNode {
     let mut n = conn("r", "RDP", "h");
     n.inherit.resolution = true;

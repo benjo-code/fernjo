@@ -1,5 +1,6 @@
 use fernjo_core::{
-    CredentialId, Node, NodeId, NodeKind, Protocol, RdpResolution, Settings, Tree, resolve,
+    CredentialId, Node, NodeId, NodeKind, Protocol, RdpResolution, Settings, Tree, is_valid_domain,
+    resolve,
 };
 use fernjo_import::mremoteng::export::{
     CredentialSecret, DEFAULT_KEY_ITERATIONS, EXPORT_ITERATIONS, ExportCredential,
@@ -1303,6 +1304,11 @@ fn raw(n: &ExportNode) -> RawNode {
     }
 }
 
+/// A value as connecting reads it: trimmed, blank is none.
+fn non_blank(value: Option<String>) -> Option<String> {
+    value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
 /// The import of a planned export, to compare node by node.
 struct Reimport<'a> {
     entries: &'a [PlannedEntry],
@@ -1336,30 +1342,40 @@ impl<'a> Reimport<'a> {
                 .credential
                 .effective
                 .and_then(|id| self.entries.iter().find(|e| e.id == id));
-            let username = r
-                .username
-                .effective
-                .or_else(|| entry.and_then(|e| e.entry.username.clone()));
+            let username = non_blank(r.username.effective)
+                .or_else(|| non_blank(entry.and_then(|e| e.entry.username.clone())));
+            // only a connection reads the credential; a folder shows what the tree says
             let domain = entry
-                .and_then(|e| e.entry.domain.clone())
-                .or(r.domain.effective);
+                .filter(|_| !w.is_folder)
+                .and_then(|e| non_blank(e.entry.domain.clone()))
+                .filter(|d| is_valid_domain(d))
+                .or_else(|| non_blank(r.domain.effective));
             let read = entry.map(|e| match &e.entry.secret {
                 Secret::Password { password } => password.expose_secret(),
                 Secret::PrivateKey { .. } => panic!("the importer makes no keys"),
             });
-            if username.unwrap_or_default() != w.username {
-                self.differing.push((path.clone(), "username"));
-            }
-            // fernjo ignores the domain for SSH. Only empty values are compared here: a domain
-            // that is written can be read differently too (the importer also puts a folder's
-            // domain on its credential, which then wins below it), which these lines are not
-            // about.
+            let mut check = |same: bool, what: &'static str| {
+                if !same {
+                    self.differing.push((path.clone(), what));
+                }
+            };
+            check(username.unwrap_or_default() == w.username, "username");
+            // fernjo ignores the domain for SSH
             let ssh = !w.is_folder && w.protocol == Protocol::Ssh;
-            if !ssh && w.domain.is_empty() && domain.is_some() {
-                self.differing.push((path.clone(), "domain"));
+            check(ssh || domain.unwrap_or_default() == w.domain, "domain");
+            check(read == in_effect, "password");
+            // No line is ever about these, so any difference fails the comparison.
+            if !w.is_folder {
+                check(r.port.effective == Some(w.port), "port");
             }
-            if read != in_effect {
-                self.differing.push((path.clone(), "password"));
+            if !w.is_folder && !ssh {
+                let resolution = match r.rdp_resolution.effective {
+                    Some(RdpResolution::Fixed { width, height }) => format!("Res{width}x{height}"),
+                    _ => "FitToWindow".to_owned(),
+                };
+                check(resolution == w.resolution, "resolution");
+                let depth = r.rdp_color_depth.effective.unwrap_or_default();
+                check(format!("Colors{depth}Bit") == w.colors, "colors");
             }
             if let NodeKind::Folder { children } = &node.kind {
                 ancestors.push(node);
@@ -1386,6 +1402,14 @@ fn the_lines_name_exactly_the_nodes_the_importer_reads_differently() {
         domain: Some(value.to_owned()),
         ..none()
     };
+    let login = |entry: CredentialId, value: &str| Settings {
+        credential: Some(entry),
+        ..domain(value)
+    };
+    let depth = Settings {
+        rdp_color_depth: Some(16),
+        ..none()
+    };
     let variants = [
         none(),
         cred(full),
@@ -1398,6 +1422,12 @@ fn the_lines_name_exactly_the_nodes_the_importer_reads_differently() {
         user(" "),
         domain("OWN"),
         domain(" "),
+        login(bare, "A"),
+        login(full, "B"),
+        login(gone, "C"),
+        port(2222),
+        size(800, 600),
+        depth,
     ];
     let mut reported = 0;
     for top in &variants {
@@ -1413,6 +1443,7 @@ fn the_lines_name_exactly_the_nodes_the_importer_reads_differently() {
                             rdp("r", leaf.clone()),
                             ssh("s", leaf.clone()),
                             folder("f", leaf.clone(), vec![rdp("below", none())]),
+                            folder("shells", none(), vec![ssh("x", leaf.clone())]),
                         ],
                     )],
                 )];

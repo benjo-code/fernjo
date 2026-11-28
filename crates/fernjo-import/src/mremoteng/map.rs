@@ -5,12 +5,19 @@
 //! folders included. The "inherits now" report lines are computed while descending (the nearest
 //! folder above that sets a credential or username), which gives the same answer as
 //! `Tree::resolve_node` without searching the tree once per node (a test cross-checks both).
+//!
+//! mRemoteNG inherits domain and password independently, while fernjo's credential domain beats the
+//! domain settings when connecting. So an entry carries a domain only while every RDP connection
+//! that uses it has that same domain in effect from the settings; otherwise the settings alone say
+//! it.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::rc::Rc;
 
-use fernjo_core::{CredentialId, Node, NodeId, NodeKind, Protocol, RdpResolution, Settings};
+use fernjo_core::{
+    CredentialId, Node, NodeId, NodeKind, Protocol, RdpResolution, Settings, is_valid_domain,
+};
 use fernjo_vault::{EntryId, NewEntry, Secret};
 use secrecy::{ExposeSecret, SecretString};
 
@@ -43,14 +50,53 @@ pub struct ImportPlan {
     pub report_without_passwords: Report,
 }
 
-/// The nearest folders above a node that set a credential / a username / a domain (their names as
-/// shown in report lines, see `display`). Shared, so a long name is not cloned for every child
+/// What a node inherits from the folders above it. Shared, so no string is cloned for every child
 /// folder.
 #[derive(Clone, Default)]
 struct Above {
+    /// The nearest folders that set a credential / a username / a domain (their names as shown in
+    /// report lines, see `display`).
     credential: Option<Rc<str>>,
     username: Option<Rc<str>>,
     domain: Option<Rc<str>>,
+    domains: Domains,
+}
+
+/// The domains in effect at a node, as connecting reads them.
+#[derive(Clone, Default)]
+struct Domains {
+    /// From the domain settings.
+    setting: Option<Rc<str>>,
+    /// The entry of the credential in effect with its domain, when it has a usable one.
+    entry: Option<(CredentialId, Rc<str>)>,
+}
+
+impl Domains {
+    /// The domains at a node with the settings `own` below `self`.
+    fn with(&self, own: &Settings) -> Self {
+        let own_domain = own.domain.as_deref().map(effective_domain);
+        Self {
+            setting: match own_domain {
+                // a blank setting hides the folders' ones
+                Some(domain) => domain.map(Rc::from),
+                None => self.setting.clone(),
+            },
+            entry: match own.credential {
+                // the entry a node creates or shares has the node's own domain
+                Some(id) => own_domain
+                    .flatten()
+                    .filter(|d| is_valid_domain(d))
+                    .map(|d| (id, Rc::from(d))),
+                None => self.entry.clone(),
+            },
+        }
+    }
+}
+
+/// A domain as connecting reads it (`connect_plan.rs`): trimmed, blank is none.
+fn effective_domain(domain: &str) -> Option<&str> {
+    let domain = domain.trim();
+    (!domain.is_empty()).then_some(domain)
 }
 
 /// How a report line reads when the import runs without passwords.
@@ -83,6 +129,8 @@ struct Builder {
     entry_names: HashSet<String>,
     /// Base entry name -> the next ` (n)` suffix to try, so numbering never restarts at 2.
     next_suffix: HashMap<String, usize>,
+    /// Entries that some RDP connection uses with another domain in its settings.
+    domain_conflicts: HashSet<CredentialId>,
     counts: Counts,
     /// Nodes that reference an entry (what "import without passwords" leaves out).
     references: usize,
@@ -102,6 +150,13 @@ pub fn plan(doc: &RawDocument, today: &str, taken_names: &[String]) -> ImportPla
         .iter()
         .filter_map(|n| b.convert(n, &mut trail, &above))
         .collect();
+
+    // only now: an entry is shared, and any of its users can rule its domain out
+    for planned in &mut b.entries {
+        if b.domain_conflicts.contains(&planned.id) {
+            planned.entry.domain = None;
+        }
+    }
 
     let base = format!("{FOLDER_PREFIX} ({today})");
     let name = crate::naming::unique_name(&base, taken_names);
@@ -361,6 +416,13 @@ impl Builder {
             ),
         };
         self.rdp_display(raw, trail, &mut settings, read_resolution, read_colors);
+        let domains = above.domains.with(&settings);
+        if protocol == Some(Protocol::Rdp)
+            && let Some((entry, domain)) = &domains.entry
+            && domains.setting.as_ref() != Some(domain)
+        {
+            self.domain_conflicts.insert(*entry);
+        }
 
         let kind = match protocol {
             Some(protocol) => {
@@ -406,6 +468,7 @@ impl Builder {
                     } else {
                         above.domain.clone()
                     },
+                    domains,
                 };
                 let children = raw
                     .children
