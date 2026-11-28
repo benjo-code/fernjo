@@ -7,7 +7,7 @@
 use fernjo_core::Protocol;
 use secrecy::{ExposeSecret, SecretString};
 
-use super::crypto::{self, DEFAULT_KEY, PROTECTED_PLAINTEXT};
+use super::crypto::{self, DEFAULT_KEY, NOT_PROTECTED_MARKER, PROTECTED_MARKER};
 use super::export::{
     DEFAULT_KEY_ITERATIONS, EXPORT_ITERATIONS, ExportError, ExportNode, ExportPlan, check_master,
 };
@@ -214,12 +214,12 @@ pub fn write(plan: &ExportPlan, master: Option<&SecretString>) -> Result<Vec<u8>
         None => {}
     }
     let default_key = SecretString::from(DEFAULT_KEY.to_owned());
-    let (key, iterations) = match master {
-        Some(master) => (master, EXPORT_ITERATIONS),
-        None => (&default_key, DEFAULT_KEY_ITERATIONS),
+    let (key, iterations, marker) = match master {
+        Some(master) => (master, EXPORT_ITERATIONS, PROTECTED_MARKER),
+        None => (&default_key, DEFAULT_KEY_ITERATIONS, NOT_PROTECTED_MARKER),
     };
-    let protected = crypto::encrypt(PROTECTED_PLAINTEXT, key, iterations)
-        .map_err(|_| ExportError::Encryption)?;
+    let protected =
+        crypto::encrypt(marker, key, iterations).map_err(|_| ExportError::Encryption)?;
 
     let mut out = String::from(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<mrng:Connections xmlns:mrng=\"http://mremoteng.org\"",

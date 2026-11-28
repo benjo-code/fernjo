@@ -5,6 +5,7 @@ mod export_support;
 use export_support::*;
 use fernjo_core::{Node, NodeId, NodeKind, Protocol, Settings, Tree};
 use fernjo_import::error::ImportError;
+use fernjo_import::mremoteng::crypto::decrypt;
 use fernjo_import::mremoteng::export::{ExportCredentials, ExportError, ExportPlan, plan};
 use fernjo_import::mremoteng::file::{MAX_FILE_BYTES, MAX_NAME_CHARS};
 use fernjo_import::mremoteng::write::{MIN_NODE_BYTES, write};
@@ -243,6 +244,26 @@ fn a_master_password_protects_a_file_without_a_single_password() {
     let bytes = write(&small(false), Some(&master)).unwrap();
     assert!(matches!(read(&bytes, None), Err(ImportError::KeyNeeded)));
     assert!(read(&bytes, Some(&master)).is_ok());
+}
+
+/// What the root's `Protected` decrypts to under `key`.
+fn marker(bytes: &[u8], key: &str, iterations: u32) -> String {
+    let document = Document::parse(text(bytes)).unwrap();
+    let protected = document.root_element().attribute("Protected").unwrap();
+    decrypt(protected, &secret(key), iterations)
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn protected_says_whether_the_file_has_a_password_of_its_own() {
+    // the words mRemoteNG writes: one for its default key, one for a password of the user's
+    let bytes = write(&small(false), None).unwrap();
+    assert_eq!(marker(&bytes, "mR3m", 1000), "ThisIsNotProtected");
+    for with_passwords in [true, false] {
+        let bytes = write(&small(with_passwords), Some(&secret(MASTER))).unwrap();
+        assert_eq!(marker(&bytes, MASTER, 10_000), "ThisIsProtected");
+    }
 }
 
 #[test]

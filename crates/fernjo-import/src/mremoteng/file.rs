@@ -11,7 +11,8 @@ use secrecy::SecretString;
 use zeroize::Zeroizing;
 
 use super::crypto::{
-    self, CryptoError, DEFAULT_KEY, MAX_ITERATIONS, MIN_ITERATIONS, PROTECTED_PLAINTEXT,
+    self, CryptoError, DEFAULT_KEY, MAX_ITERATIONS, MIN_ITERATIONS, NOT_PROTECTED_MARKER,
+    PROTECTED_MARKER,
 };
 use super::scan;
 use crate::error::ImportError;
@@ -336,7 +337,9 @@ pub fn read(bytes: &[u8], key: Option<&SecretString>) -> Result<RawDocument, Imp
         None => (&default_key, ImportError::KeyNeeded),
     };
     match crypto::decrypt(protected, used_key, iterations) {
-        Ok(p) if p.as_str() == PROTECTED_PLAINTEXT => {}
+        // either word proves the key: which one mRemoteNG saved depends on whether the file has a
+        // password of its own
+        Ok(p) if [NOT_PROTECTED_MARKER, PROTECTED_MARKER].contains(&p.as_str()) => {}
         Ok(_) | Err(CryptoError::Authentication) => return Err(failure),
         Err(e) => return Err(malformed(e)),
     }

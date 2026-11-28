@@ -235,9 +235,11 @@ static int Check(string xmlPath, string expectedPath)
             else if (value is not null && actual != value) failures.Add($"root: attribute {name} is not \"{value}\"");
         }
 
+        // mRemoteNG saves one word under its default key and another under a password of the user's own
+        var expectedMarker = key == "mR3m" ? "ThisIsNotProtected" : "ThisIsProtected";
         if ((string?)root.Attribute("Protected") is { } marker
-            && Decrypt(marker, key, iterations) != "ThisIsNotProtected")
-            failures.Add("root: Protected does not decrypt to the marker with the master password");
+            && Decrypt(marker, key, iterations) != expectedMarker)
+            failures.Add($"root: Protected does not decrypt to {expectedMarker} with the master password");
 
         var index = 0;
         Walk(root, "", "root");

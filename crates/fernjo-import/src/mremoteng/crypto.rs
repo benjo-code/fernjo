@@ -14,8 +14,10 @@ use sha1::Sha1;
 use zeroize::Zeroizing;
 
 pub const DEFAULT_KEY: &str = "mR3m";
-/// The plaintext of the root's `Protected` attribute when the key is right.
-pub const PROTECTED_PLAINTEXT: &str = "ThisIsNotProtected";
+/// The plaintext of the root's `Protected` attribute in a file under the default key.
+pub const NOT_PROTECTED_MARKER: &str = "ThisIsNotProtected";
+/// The plaintext of the root's `Protected` attribute in a file with a password of the user's own.
+pub const PROTECTED_MARKER: &str = "ThisIsProtected";
 pub const MIN_ITERATIONS: u32 = 1000;
 pub const MAX_ITERATIONS: u32 = 1_000_000;
 
