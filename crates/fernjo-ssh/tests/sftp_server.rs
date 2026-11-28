@@ -50,12 +50,26 @@ async fn open(
     (session, rx, client)
 }
 
+/// Takes the session's events for the rest of the test: output that nobody takes holds up the
+/// whole connection. Resolves with the reason the session ended.
+fn drain(mut rx: mpsc::Receiver<SessionEvent>) -> JoinHandle<Option<CloseReason>> {
+    tokio::spawn(async move {
+        while let Some(event) = rx.recv().await {
+            if let SessionEvent::Closed(reason) = event {
+                return Some(reason);
+            }
+        }
+        None
+    })
+}
+
 #[tokio::test]
 async fn lists_the_home_folder() {
     let Some(server) = support::server() else {
         return;
     };
-    let (_session, _rx, client) = open(&server, &server.host, server.port).await;
+    let (_session, rx, client) = open(&server, &server.host, server.port).await;
+    drain(rx);
     let home = timeout(WAIT, client.home())
         .await
         .expect("home timed out")
@@ -89,19 +103,12 @@ async fn a_cut_connection_loses_the_client() {
         return;
     };
     let (port, proxy) = proxy(server.addr.clone()).await;
-    let (_session, mut rx, client) = open(&server, "127.0.0.1", port).await;
+    let (_session, rx, client) = open(&server, "127.0.0.1", port).await;
     timeout(WAIT, client.home())
         .await
         .expect("home timed out")
         .unwrap();
-    let ended = tokio::spawn(async move {
-        while let Some(event) = rx.recv().await {
-            if let SessionEvent::Closed(reason) = event {
-                return Some(reason);
-            }
-        }
-        None
-    });
+    let ended = drain(rx);
 
     proxy.abort();
     let error = timeout(WAIT, client.home())

@@ -1,18 +1,15 @@
 //! The client: requests to the server, the end of a lost channel, and listings.
 
 use std::future::Future;
-use std::io;
-use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::task::{Context, Poll, Waker};
+use std::sync::Arc;
 
 use russh_sftp::client::error::Error as ReplyError;
 use russh_sftp::client::{Config, RawSftpSession};
 use russh_sftp::protocol::{FileAttributes, SftpHandle, StatusCode};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::watch;
 
+use super::sever::{Cut, Severable};
 use super::{
     MAX_EMPTY_REPLIES, MAX_LISTING_ENTRIES, MAX_LISTING_NAME_BYTES, MAX_NAME_LEN, MAX_PACKET_LEN,
     MAX_PATH_LEN, RemotePath, SftpError, SftpOptions,
@@ -81,86 +78,6 @@ impl From<FileAttributes> for Stat {
     }
 }
 
-/// The switch that severs the stream under `russh-sftp`.
-///
-/// `russh-sftp` hands out no task handles, and its writing task does not look for the end of the
-/// session while a write waits for the stream. Cutting fails both halves and wakes whoever waits on
-/// them, so both tasks end and drop the stream, whatever the peer does.
-#[derive(Default)]
-struct Cut {
-    done: AtomicBool,
-    reader: Mutex<Option<Waker>>,
-    writer: Mutex<Option<Waker>>,
-}
-
-impl Cut {
-    fn cut(&self) {
-        self.done.store(true, Ordering::SeqCst);
-        for slot in [&self.reader, &self.writer] {
-            let waker = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
-            if let Some(waker) = waker {
-                waker.wake();
-            }
-        }
-    }
-
-    fn is_cut(&self) -> bool {
-        self.done.load(Ordering::SeqCst)
-    }
-
-    /// Fails once cut. The waker is stored before the check, so a later cut wakes it.
-    fn check(&self, slot: &Mutex<Option<Waker>>, cx: &Context<'_>) -> io::Result<()> {
-        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(cx.waker().clone());
-        if self.is_cut() {
-            return Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "the SFTP client was closed",
-            ));
-        }
-        Ok(())
-    }
-}
-
-/// The stream `russh-sftp` works on.
-struct Severable<S> {
-    stream: S,
-    cut: Arc<Cut>,
-    /// Dropped after `stream` (field order): the receiver learns that the stream is gone.
-    _gone: watch::Sender<()>,
-}
-
-impl<S: AsyncRead + Unpin> AsyncRead for Severable<S> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        self.cut.check(&self.cut.reader, cx)?;
-        Pin::new(&mut self.stream).poll_read(cx, buf)
-    }
-}
-
-impl<S: AsyncWrite + Unpin> AsyncWrite for Severable<S> {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        self.cut.check(&self.cut.writer, cx)?;
-        Pin::new(&mut self.stream).poll_write(cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.cut.check(&self.cut.writer, cx)?;
-        Pin::new(&mut self.stream).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.cut.check(&self.cut.writer, cx)?;
-        Pin::new(&mut self.stream).poll_shutdown(cx)
-    }
-}
-
 /// The tie between a client and whoever feeds its stream.
 pub(super) struct Link {
     cut: Arc<Cut>,
@@ -226,12 +143,7 @@ impl SftpClient {
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
         let cut = Arc::new(Cut::default());
-        let (gone_tx, gone) = watch::channel(());
-        let stream = Severable {
-            stream,
-            cut: cut.clone(),
-            _gone: gone_tx,
-        };
+        let (stream, gone) = Severable::new(stream, cut.clone());
         let timeout = options.request_timeout;
         // `russh-sftp` counts whole seconds.
         let seconds = timeout.as_secs() + u64::from(timeout.subsec_nanos() > 0);
@@ -369,12 +281,34 @@ impl SftpClient {
             })
         })
         .await
-        // The task only fails when the runtime is going away.
-        .unwrap_or(Err(SftpError::Lost))
+        // The task fails only on a panic or when the runtime is going away; a handle it may have
+        // opened is unknown then, so the channel is given up as for every lost error.
+        .unwrap_or_else(|_| {
+            self.close();
+            Err(SftpError::Lost)
+        })
+    }
+
+    /// A server says "not there" (or only "failed") when asked to open a file as a folder.
+    async fn why_not_opened(&self, path: &RemotePath, error: SftpError) -> SftpError {
+        if error.is_lost() {
+            return error;
+        }
+        match self.stat(path).await {
+            // Without permissions in the reply the type is unknown.
+            Ok(Some(stat)) if stat.permissions.is_some() && stat.kind != EntryKind::Folder => {
+                SftpError::NotAFolder
+            }
+            Err(lost) if lost.is_lost() => lost,
+            _ => error,
+        }
     }
 
     async fn read_folder(&self, path: &RemotePath) -> Result<Listing, SftpError> {
-        let folder = self.open_folder(path).await?;
+        let folder = match self.open_folder(path).await {
+            Ok(folder) => folder,
+            Err(error) => return Err(self.why_not_opened(path, error).await),
+        };
         let mut listing = Listing {
             path: path.clone(),
             entries: Vec::new(),

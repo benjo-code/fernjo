@@ -467,3 +467,46 @@ async fn a_server_path_that_is_not_usable_is_invalid() {
         assert!(!client.is_lost());
     }
 }
+
+#[tokio::test]
+async fn listing_something_that_is_not_a_folder_says_so() {
+    let fake = Fake::new()
+        .file("/d/a", b"abc".to_vec())
+        .special("/d/socket")
+        .link("/d/to-file", "a");
+    let (client, _control) = start(fake, short()).await;
+
+    for typed in ["/d/a", "/d/socket", "/d/to-file"] {
+        let error = list(&client, typed).await.unwrap_err();
+        assert_eq!(error.code(), "remote_not_a_folder", "{typed}");
+    }
+    assert!(!client.is_lost());
+}
+
+/// A server that falls silent while a listing runs. The listing's deadline and the request's timeout
+/// are both one second and both can expire in the same timer tick: a silent `opendir` gives
+/// `listing_failed`, a silent `readdir` mostly `sftp_timeout` (the request is polled first) and
+/// sometimes `listing_failed`. The channel is gone at the latest one timeout later in all cases.
+async fn a_silent_server_ends_the_listing_and_the_client(stalled: Op) {
+    let fake = Fake::new().behaviour(Behaviour::Stall(stalled));
+    let (client, _control) = start(fake, short()).await;
+
+    let error = list(&client, HOME).await.unwrap_err();
+
+    assert!(
+        matches!(error, SftpError::ListingFailed | SftpError::TimedOut),
+        "{error:?}"
+    );
+    closed(&client).await;
+    assert!(client.is_lost());
+}
+
+#[tokio::test]
+async fn a_stalled_opendir_ends_the_listing_and_the_client() {
+    a_silent_server_ends_the_listing_and_the_client(Op::Opendir).await;
+}
+
+#[tokio::test]
+async fn a_stalled_readdir_ends_the_listing_and_the_client() {
+    a_silent_server_ends_the_listing_and_the_client(Op::Readdir).await;
+}

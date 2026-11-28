@@ -9,6 +9,7 @@ mod client;
 mod error;
 mod local;
 mod path;
+mod sever;
 
 use std::time::Duration;
 
