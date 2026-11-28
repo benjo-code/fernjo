@@ -1,10 +1,98 @@
 //! SFTP file access on a second channel of an SSH connection (Milestone 16).
+//!
+//! The server is untrusted: `russh-sftp` speaks the protocol (only its `RawSftpSession`, which
+//! refuses a packet above 256 KiB before allocating it), while the limits of a listing, the
+//! handling of paths and names and the end of a lost channel are fernjo's own.
+
+mod client;
+mod error;
+mod path;
+
+use std::time::Duration;
+
+pub use client::{Entry, EntryKind, Listing, SftpClient, Stat};
+pub use error::SftpError;
+pub use path::{RemotePath, check_new_name, display_name};
+
+/// Largest SFTP packet taken from a server.
+const MAX_PACKET_LEN: u32 = 256 * 1024;
+/// Longest remote path, in bytes.
+const MAX_PATH_LEN: usize = 4096;
+/// Longest new name, in bytes.
+const MAX_NEW_NAME_LEN: usize = 255;
+/// Longest name taken from a listing, in bytes.
+const MAX_NAME_LEN: usize = 1024;
+/// Most entries of one listing.
+const MAX_LISTING_ENTRIES: usize = 10_000;
+/// Most name bytes of one listing.
+const MAX_LISTING_NAME_BYTES: usize = 4 * 1024 * 1024;
+/// Replies without an entry, in a row, that end a listing with an error.
+const MAX_EMPTY_REPLIES: u32 = 100;
+
+/// Timeouts and limits of an SFTP client.
+#[derive(Debug, Clone, Copy)]
+pub struct SftpOptions {
+    /// Wait for the reply to one request, in whole seconds (rounded up). A timeout ends the client.
+    pub request_timeout: Duration,
+    /// Wait for the whole read of one folder for a listing.
+    pub listing_timeout: Duration,
+    /// Wait for `russh-sftp` to take data that arrived from the channel.
+    pub delivery_timeout: Duration,
+    /// Bounds of one job.
+    pub limits: JobLimits,
+}
+
+impl Default for SftpOptions {
+    fn default() -> Self {
+        Self {
+            request_timeout: Duration::from_secs(60),
+            listing_timeout: Duration::from_secs(60),
+            delivery_timeout: Duration::from_secs(5),
+            limits: JobLimits::default(),
+        }
+    }
+}
+
+/// Bounds of the walk of one job (download, upload or delete).
+#[derive(Debug, Clone, Copy)]
+pub struct JobLimits {
+    /// Files and folders.
+    pub items: usize,
+    /// Folder levels; a selected entry is level 1.
+    pub depth: usize,
+    /// All names together.
+    pub name_bytes: usize,
+}
+
+impl Default for JobLimits {
+    fn default() -> Self {
+        Self {
+            items: 100_000,
+            depth: 64,
+            name_bytes: 16 * 1024 * 1024,
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    // Guards the `raw-string` feature of `russh-sftp`: without it this does not compile.
     #[test]
     fn remote_names_keep_their_bytes() {
         let name = russh_sftp::protocol::SftpString::from(b"a\xff".to_vec());
         assert_eq!(name.as_bytes(), b"a\xff");
+    }
+
+    #[test]
+    fn default_options_are_the_documented_limits() {
+        let options = SftpOptions::default();
+        assert_eq!(options.request_timeout, Duration::from_secs(60));
+        assert_eq!(options.listing_timeout, Duration::from_secs(60));
+        assert_eq!(options.delivery_timeout, Duration::from_secs(5));
+        assert_eq!(options.limits.items, 100_000);
+        assert_eq!(options.limits.depth, 64);
+        assert_eq!(options.limits.name_bytes, 16 * 1024 * 1024);
     }
 }
