@@ -84,6 +84,9 @@ pub fn local_name(remote: &[u8], platform: Platform) -> Result<LocalName, NameRe
             .chars()
             .map(|c| match c {
                 '<' | '>' | ':' | '"' | '\\' | '|' | '?' | '*' if windows => '_',
+                // Embeddings, overrides and isolates make a name pose as another one. The
+                // directional marks stay: right-to-left names use them.
+                '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '_',
                 c if c.is_control() => '_',
                 c => c,
             })
@@ -367,6 +370,43 @@ mod tests {
         }
         // Also next to bytes that are not UTF-8.
         assert_eq!(name(b"\x01\xff\x02", Platform::Linux), b"_\xff_");
+    }
+
+    #[test]
+    fn direction_overrides_become_underscores() {
+        for p in ALL {
+            for mark in [
+                '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}', '\u{2066}', '\u{2067}',
+                '\u{2068}', '\u{2069}',
+            ] {
+                let local = local_name(format!("a{mark}b").as_bytes(), p).unwrap();
+                assert_eq!(local.bytes, b"a_b", "U+{:04X} {p:?}", u32::from(mark));
+                assert!(local.changed);
+            }
+            assert_eq!(
+                name("invoice\u{202e}fdp.exe".as_bytes(), p),
+                b"invoice_fdp.exe",
+                "{p:?}"
+            );
+            assert_eq!(name("\u{2067}x".as_bytes(), p), b"_x", "{p:?}");
+            // The directional marks belong to right-to-left names; so do the neighbours of the
+            // replaced ranges.
+            for kept in [
+                "\u{5d0}\u{200f}.txt",
+                "a\u{61c}\u{200e}\u{200f}b",
+                "\u{2029}\u{202f}\u{2065}\u{206a}",
+            ] {
+                let local = local_name(kept.as_bytes(), p).unwrap();
+                assert_eq!(local.bytes, kept.as_bytes(), "{kept:?} {p:?}");
+                assert!(!local.changed);
+            }
+        }
+        // A name that is not UTF-8 keeps its other bytes.
+        let local = local_name(b"\xffa\xe2\x80\xaeb\xe2\x80\x8f\xfe", Platform::Linux).unwrap();
+        assert_eq!(local.bytes, b"\xffa_b\xe2\x80\x8f\xfe");
+        assert!(local.changed);
+        // Also right after the bytes of a character that was cut off.
+        assert_eq!(name(b"\xe2\x80\xe2\x81\xa7", Platform::Linux), b"\xe2\x80_");
     }
 
     #[test]
