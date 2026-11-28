@@ -121,10 +121,6 @@ pub fn plan(doc: &RawDocument, today: &str, taken_names: &[String]) -> ImportPla
     }
 }
 
-/// The part of `s` a report line can show: its first `MAX_LINE_CHARS` characters. A line is cut to
-/// that many anyway, so anything copied beyond it is wasted, and with an attacker-chosen name
-/// times the number of nodes it adds up to minutes. Names pass through here wherever they are
-/// put into a trail or a message; the cut text reads the same as before in the line.
 /// mRemoteNG `Resolution` to a setting: the window and full screen modes follow the tab, `ResWxH`
 /// is a fixed size (when it is one the core accepts); anything else (`SmartSize`, ...) has no
 /// equivalent.
@@ -167,7 +163,11 @@ fn inherited_below(raw: &RawNode, field: fn(&Inherit) -> bool) -> bool {
     })
 }
 
-fn display(s: &str) -> &str {
+/// The part of `s` a report line can show: its first `MAX_LINE_CHARS` characters. A line is cut to
+/// that many anyway, so anything copied beyond it is wasted, and with an attacker-chosen name
+/// times the number of nodes it adds up to minutes. Names pass through here wherever they are
+/// put into a trail or a message; the cut text reads the same as before in the line.
+pub(super) fn display(s: &str) -> &str {
     match s.char_indices().nth(MAX_LINE_CHARS) {
         None => s,
         Some((end, _)) => &s[..end],
@@ -176,7 +176,7 @@ fn display(s: &str) -> &str {
 
 /// The report path of the node at the end of `trail` (its components come from `display`). Built
 /// only when a line needs it, and not further than the line can show.
-fn path(trail: &[&str]) -> String {
+pub(super) fn path<S: AsRef<str>>(trail: &[S]) -> String {
     // bytes >= characters, so this many bytes always hold more characters than the line shows
     const ENOUGH_BYTES: usize = 4 * (MAX_LINE_CHARS + 1);
     let mut out = String::new();
@@ -184,7 +184,7 @@ fn path(trail: &[&str]) -> String {
         if i > 0 {
             out.push_str(" / ");
         }
-        out.push_str(part);
+        out.push_str(part.as_ref());
         if out.len() >= ENOUGH_BYTES {
             break;
         }

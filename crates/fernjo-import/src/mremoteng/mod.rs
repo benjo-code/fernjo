@@ -1,6 +1,7 @@
 //! mRemoteNG `confCons.xml` import (format 2.6).
 
 pub mod crypto;
+pub mod export;
 pub mod file;
 pub mod map;
 mod scan;
