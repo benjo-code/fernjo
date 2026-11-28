@@ -43,12 +43,14 @@ pub struct ImportPlan {
     pub report_without_passwords: Report,
 }
 
-/// The nearest folders above a node that set a credential / a username (their names as shown in
-/// report lines, see `display`). Shared, so a long name is not cloned for every child folder.
+/// The nearest folders above a node that set a credential / a username / a domain (their names as
+/// shown in report lines, see `display`). Shared, so a long name is not cloned for every child
+/// folder.
 #[derive(Clone, Default)]
 struct Above {
     credential: Option<Rc<str>>,
     username: Option<Rc<str>>,
+    domain: Option<Rc<str>>,
 }
 
 /// How a report line reads when the import runs without passwords.
@@ -335,6 +337,19 @@ impl Builder {
         }
         self.clipped_lines(raw, trail);
         let (mut settings, credential_set, username_set) = self.settings(raw, name, trail, above);
+        // SSH ignores the domain, so only folders and RDP connections are affected by taking one.
+        if protocol != Some(Protocol::Ssh)
+            && !raw.inherit.domain
+            && raw.domain.is_empty()
+            && let Some(folder) = &above.domain
+        {
+            self.partly(
+                trail,
+                format!(
+                    "has no domain of its own in mRemoteNG; it now uses the domain of folder \"{folder}\""
+                ),
+            );
+        }
         // A folder's display values matter only when an RDP connection below inherits them; real
         // mRemoteNG files carry some value on every folder.
         let (read_resolution, read_colors) = match protocol {
@@ -385,6 +400,11 @@ impl Builder {
                         Some(Rc::from(display(name)))
                     } else {
                         above.username.clone()
+                    },
+                    domain: if settings.domain.is_some() {
+                        Some(Rc::from(display(name)))
+                    } else {
+                        above.domain.clone()
                     },
                 };
                 let children = raw

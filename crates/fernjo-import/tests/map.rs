@@ -393,6 +393,70 @@ fn an_inherited_domain_stays_unset() {
     assert_eq!(children(&run(vec![n]).folder)[0].settings.domain, None);
 }
 
+const NO_DOMAIN: &str = "has no domain of its own";
+
+fn domained(mut n: RawNode, domain: &str) -> RawNode {
+    n.domain = domain.to_owned();
+    n
+}
+
+#[test]
+fn an_empty_own_domain_below_a_folder_domain_is_reported() {
+    let rdp = || conn("r", "RDP", "h");
+    let mut inherits = domained(conn("inherits", "RDP", "h"), "");
+    inherits.inherit.domain = true;
+    // a local account: own password, own empty domain
+    let local = pw(conn("local", "RDP", "h"), "admin", "", "pw");
+    let through = inheriting(folder("Through", vec![rdp()]));
+    let inner = domained(folder("Inner", vec![rdp()]), "LAB");
+    let outer = domained(
+        folder(
+            "Outer",
+            vec![
+                local,
+                folder("Sub", vec![]),
+                ssh("shell"),
+                inherits,
+                domained(conn("own", "RDP", "h"), "OWN"),
+                through,
+                inner,
+            ],
+        ),
+        "CORP",
+    );
+    let p = run(vec![outer]);
+    for report in [&p.report, &p.report_without_passwords] {
+        let got: Vec<(&str, &str)> = report
+            .partial
+            .iter()
+            .filter(|l| l.text.contains(NO_DOMAIN))
+            .map(|l| (l.path.as_str(), l.text.as_str()))
+            .collect();
+        let outer_line =
+            "has no domain of its own in mRemoteNG; it now uses the domain of folder \"Outer\"";
+        let inner_line =
+            "has no domain of its own in mRemoteNG; it now uses the domain of folder \"Inner\"";
+        assert_eq!(
+            got,
+            [
+                ("Outer / local", outer_line),
+                ("Outer / Sub", outer_line),
+                ("Outer / Through / r", outer_line),
+                ("Outer / Inner / r", inner_line),
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_folder_that_only_inherits_a_domain_is_not_named_for_it() {
+    // the folder's stored value is ignored because it is inherited, so nothing is taken from it
+    let mut f = domained(folder("F", vec![conn("r", "RDP", "h")]), "CORP");
+    f.inherit.domain = true;
+    let p = run(vec![f, conn("top", "RDP", "h")]);
+    assert!(p.report.partial.iter().all(|l| !l.text.contains(NO_DOMAIN)));
+}
+
 fn rdp_inheriting_display() -> RawNode {
     let mut n = conn("r", "RDP", "h");
     n.inherit.resolution = true;
