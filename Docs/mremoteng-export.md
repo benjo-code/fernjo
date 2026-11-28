@@ -54,7 +54,9 @@ A **folder** also has a protocol and a port. With a port set on it or above, it 
 | Vault | not read; may be locked, missing or unusable | must exist and be unlocked |
 | File mode on Unix | default | owner only (0600) |
 
-Each encrypted value is `base64(salt[16] || nonce[16] || ciphertext || tag[16])`: AES-256-GCM with the salt as associated data, key = PBKDF2-HMAC-SHA1 over the UTF-8 password with `KdfIterations`, fresh salt and nonce per value. `Protected` is the text `ThisIsNotProtected` encrypted that way; mRemoteNG opens the file without a prompt only when `mR3m` decrypts it.
+Each encrypted value is `base64(salt[16] || nonce[16] || ciphertext || tag[16])`: AES-256-GCM with the salt as associated data, key = PBKDF2-HMAC-SHA1 over the UTF-8 password with `KdfIterations`, fresh salt and nonce per value.
+
+`Protected` is a word encrypted that way: `ThisIsNotProtected` under `mR3m`, `ThisIsProtected` under a master password, as mRemoteNG 1.76 saves them. mRemoteNG opens the file without a prompt only when `mR3m` decrypts it to `ThisIsNotProtected`; otherwise it asks for the password. fernjo's importer takes either word as proof that the key is right and refuses anything else.
 
 The master password needs at least 12 characters, counted as Unicode characters; Rust checks it and nothing stores it. **A file with passwords is only as safe as its master password**: anyone who has the file can guess offline, and 10000 PBKDF2-SHA1 rounds slow that down little. Use a long one and delete the file when it has served its purpose.
 
@@ -72,7 +74,7 @@ fernjo only writes a file it can read again. Each refusal names the limit, ends 
 | Nodes with a password | 1999 (the reader's 20 000 000 iteration budget at 10000 rounds, one key check included) | `export_too_many_passwords` |
 | File size | 32 MiB; a node takes a few KB, so roughly 10 000 nodes | `export_too_large` |
 
-Depth and password count are checked before the save dialog opens. The size is known only once the file is built, so `export_too_large` normally appears after the dialog; only when the text of the tree alone already exceeds 32 MiB is it refused before.
+Depth and password count are checked before the save dialog opens. So is the least the file can take: the plan counts for every folder and connection the bytes its fixed attributes need at least (`MIN_NODE_BYTES` in `write.rs`, derived from the attribute table) plus its text, and stops there with `export_too_large`, so a tree that cannot fit (roughly 12 000 nodes, or fewer with long text) is never planned in full. The exact size is known only once the file is built: a file that is only just too large, or too large because of escaped characters or encrypted passwords, is refused after the dialog.
 
 Other refusals: `master_password_too_short`, `vault_needed`, `vault_unusable`, `export_no_such_folder`, `export_target_not_allowed`, `save_failed`.
 
@@ -84,7 +86,7 @@ Every value goes through one escaping function (`escape` in `write.rs`): markup 
 
 ## Report
 
-The dialog shows the name of the saved file and a report, capped like the import report. It holds names, paths and numbers, never a secret:
+The dialog shows the name of the saved file and a report, capped like the import report (the plan keeps no more lines than that and counts the rest). It holds names, paths and numbers, never a secret:
 
 - counts of folders, SSH and RDP connections and passwords written;
 - without passwords: how many credential references were left out, and each connection that has a credential in effect (a user name or domain stored only there is missing from the file);
@@ -108,7 +110,7 @@ Importing the file (see [DECISIONS.md](DECISIONS.md), "M5 mRemoteNG format facts
 
 ## Checks
 
-- `cargo test -p fernjo-import` (`tests/export_plan.rs`, `export_write.rs`, `export_roundtrip.rs`).
+- `cargo test -p fernjo-import` (`tests/export_plan.rs`, `export_write.rs`, `export_roundtrip.rs`, and the memory bound of the plan in `tests/memory.rs`).
 - `cargo test -p fernjo-app` (the command's tests, the no-secret guard and the command count guard).
 - Independent check of a generated file, without fernjo code on the reading side (.NET 10, BouncyCastle; run by hand, never by CI):
 

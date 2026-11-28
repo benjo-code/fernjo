@@ -34,6 +34,8 @@ From the loader of mRemoteNG at tag `v1.76.20` (read, not run; the writer side w
 - Further down, an `Inherit*="true"` flag makes the node take its parent's value; the node's own stored value is ignored. `Name` and `Hostname` are never inherited.
 - A missing `Name`, `Protected`, `FullFileEncryption`, `EncryptionEngine`, `BlockCipherMode` or `KdfIterations` on the root, `Type` on a node, or `Expanded` on a folder aborts the load. Other missing or unparsable attributes leave a connection partly loaded.
 - If `Protected` decrypts with the default key `mR3m` to `ThisIsNotProtected`, the file opens without a prompt; otherwise mRemoteNG asks for the password.
+
+  **Decided during implementation** (the source of `v1.76.20` was read again for the final review, still not run): mRemoteNG saves the word `ThisIsProtected` there when the file has a password of its own, and `ThisIsNotProtected` under `mR3m` when it has none; when loading, it accepts a typed password on any successful decryption of `Protected`. So the export writes `ThisIsProtected` under a master password, and the importer, which accepted only `ThisIsNotProtected` and therefore refused such a file as a wrong key, accepts either word.
 - `Resolution`: `FitToWindow`, `Fullscreen`, `SmartSize`, or `Res800x600`, `Res1024x768`, `Res1152x864`, `Res1280x800`, `Res1280x1024`, `Res1366x768`, `Res1440x900`, `Res1600x900`, `Res1600x1200`, `Res1680x1050`, `Res1920x1080`, `Res1920x1200`, `Res2048x1536`, `Res2560x1440`, `Res2560x1600`, `Res2560x2048`, `Res3840x2160`.
 - `Colors`: `Colors256`, `Colors15Bit`, `Colors16Bit`, `Colors24Bit`, `Colors32Bit`.
 - No length limits were found in the loader.
@@ -132,6 +134,8 @@ So that fernjo can read every file it writes **(call)**; the password limit is *
 | File size | 32 MiB | `MAX_FILE_BYTES`; at about 3 KB per node roughly 10 000 nodes |
 
 A name, user name, domain, host, description or password longer than the reader accepts is written in full (mRemoteNG has no such limit) and reported as "fernjo would shorten or drop it when importing".
+
+**Decided during implementation:** the mapping counts, for every node, the least it takes in the file (its fixed attributes) besides its text, and refuses with the size limit as soon as that sum exceeds 32 MiB. A far too large tree is thereby never planned in full and is refused before the save dialog; only the exact size is left to the writer.
 
 ### Report
 
