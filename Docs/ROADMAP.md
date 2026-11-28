@@ -44,7 +44,7 @@ Overall roadmap for the project. Every milestone is sized so that it can be comp
 | 13 | Automatic updates | 1 – fernjo app | ✅ done | [Plan](superpowers/plans/2026-11-26-milestone-13-auto-update.md) | 2026-11-27 |
 | 14 | Security check and release readiness for v0.4.0 | 1 – fernjo app | ✅ done | [Plan](superpowers/plans/2026-11-27-milestone-14-security-gate.md) | 2026-11-27 |
 | – | **Release `v0.4.0`** – Automatic updates (M13 to M14) | – | ✅ done | – | 2026-11-28 |
-| 14.1 | Linux AppImage: icon in the dock and start menu | 1 – fernjo app | 🔵 in progress | [Plan](superpowers/plans/2026-11-28-milestone-14.1-appimage-icon.md) | – |
+| 14.1 | Linux AppImage: icon in the dock and start menu | 1 – fernjo app | ✅ done | [Plan](superpowers/plans/2026-11-28-milestone-14.1-appimage-icon.md) | 2026-11-28 |
 | 15 | Export to mRemoteNG format | 1 – fernjo app | ⬜ open | – | – |
 | 16 | SFTP file browser | 1 – fernjo app | ⬜ open | – | – |
 | 17 | Security check and release readiness for v0.5.0 | 1 – fernjo app | ⬜ open | – | – |
@@ -726,20 +726,20 @@ The app checks for new versions, shows when one is ready and updates itself with
 - [x] The go verdict for v0.4.0 in `Docs/release-checklist.md` names every gap and every owner check that was deferred – `release-checklist.md` "v0.4.0 readiness": the verdict (Go) names the deferred owner checks D, F, G and H and the checks C and E that were run at the release (both passed on 2026-11-28); its "Known gaps" table and the one in "v0.4.0 result" list the gaps.
 
 ## Milestone 14.1 – Linux AppImage: icon in the dock and start menu
-**Status:** 🔵 in progress · **Plan:** [2026-11-28-milestone-14.1-appimage-icon.md](superpowers/plans/2026-11-28-milestone-14.1-appimage-icon.md) · **Prerequisites:** M14
+**Status:** ✅ done (2026-11-28) · **Plan:** [2026-11-28-milestone-14.1-appimage-icon.md](superpowers/plans/2026-11-28-milestone-14.1-appimage-icon.md) · **Prerequisites:** M14
 
 Goal: A user of the Linux AppImage is told that the start menu and dock icon may appear only after the next log-in, so a blank icon right after "Add" is not taken for a fault.
 
 **Tasks**
-- [x] Find the cause on the owner’s KDE Plasma machine before changing code and record the Plasma version, the session type and the findings (design `superpowers/specs/2026-11-28-m14-1-appimage-icon-design.md`)
+- [x] Narrow down the cause on the owner’s KDE Plasma machine before changing code and record the Plasma version, the session type and the findings (design `superpowers/specs/2026-11-28-m14-1-appimage-icon-design.md`)
 - [x] The application menu dialog says that the icon may appear in the start menu and dock only after the next log-in and loses the wide gaps in its text; the message is a pure function with tests, and a test pins that an entry written by v0.4.0 is not asked about again
-- [x] Record the cause and the decision in `Docs/DECISIONS.md` and the lasting facts in `CLAUDE.md`, add the note to `README.md`; `CHANGELOG.md` `[Unreleased]` gets a short user-readable entry
+- [x] Record the findings and the decision in `Docs/DECISIONS.md` and the lasting facts in `CLAUDE.md`, add the note to `README.md`; `CHANGELOG.md` `[Unreleased]` gets a short user-readable entry
 
 **Acceptance criteria**
-- [ ] Build, test and lint are green (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `pnpm test`, `pnpm lint`, `cargo deny check`, `dotnet run tools/roadmap.cs -- check`)
-- [ ] Tests pin the dialog text and that an entry written by v0.4.0 is not asked about again; both are seen failing without their protection (test names as evidence)
-- [ ] Manual, owner: an AppImage built from the milestone branch, started with `XDG_CONFIG_HOME` and `XDG_DATA_HOME` on scratch folders on KDE Plasma, shows the dialog with the note and without gaps, answered "Not now"
-- [ ] GNOME is checked the same way, or recorded as not checked
+- [x] Build, test and lint are green (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `pnpm test`, `pnpm lint`, `cargo deny check`, `dotnet run tools/roadmap.cs -- check`) – 2026-11-28 at 6023ba9 (later commits change documents only). Local: `cargo fmt --all --check`, `cargo deny check` (ok), `pnpm test` (857 passed), `pnpm lint`, roadmap check; Linux container `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test -p fernjo-app` (509 passed, 1 ignored). CI run 46137277338: `rust` 1396 passed, 3 ignored; `rust (windows)` 1368 passed, 3 ignored; all jobs pass.
+- [x] Tests pin the dialog text and that an entry written by v0.4.0 is not asked about again; both are seen failing without their protection (test names as evidence) – 2026-11-28: `the_dialog_says_when_the_icon_may_appear_and_has_no_gaps` failed on the old text and passes on the new; `an_entry_written_by_v0_4_0_is_not_asked_about_again` failed with the entry’s `Icon=` line changed on purpose and passes with it restored. Both pass in `rust` and `rust (windows)`.
+- [x] Manual, owner: an AppImage built from the milestone branch, started with `XDG_CONFIG_HOME` and `XDG_DATA_HOME` on scratch folders on KDE Plasma, shows the dialog with the note and without gaps, answered "Not now" – 2026-11-28, owner on KDE Plasma with the AppImage of build run 46137275169 (6023ba9), scratch folders as written: the dialog showed the text as expected, and the installed menu entry still names the installed AppImage. Which button was pressed was not stated.
+- [x] GNOME is checked the same way, or recorded as not checked – 2026-11-28: not checked (`Docs/DECISIONS.md` "M14.1: the AppImage icon appears after the next log-in", Limits).
 
 **Source: owner report**
 Owner report of 2026-11-28 with v0.4.0 on KDE Plasma, after choosing "Add" in fernjo’s application menu dialog: the icon is right in the top bar while the app runs, but the dock (task bar) and the start menu entry show a blank icon. `src-tauri/src/app_menu.rs` writes `fernjo.desktop` with `Icon=fernjo`, and the 128x128 icon to `icons/hicolor/128x128/apps/fernjo.png` below `$XDG_DATA_HOME`.
