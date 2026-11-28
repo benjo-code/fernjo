@@ -2763,6 +2763,118 @@ mod tests {
         assert_eq!(e.code, "save_failed");
     }
 
+    fn tree_node(name: &str, credential: Option<EntryId>, kind: NodeKind) -> Node {
+        Node {
+            id: NodeId::new_v4(),
+            name: name.into(),
+            description: String::new(),
+            settings: fernjo_core::Settings {
+                credential,
+                ..Default::default()
+            },
+            kind,
+        }
+    }
+
+    fn connections_of(count: usize, credential: Option<EntryId>, description: &str) -> Vec<Node> {
+        (0..count)
+            .map(|_| {
+                let kind = NodeKind::Connection {
+                    protocol: fernjo_core::Protocol::Ssh,
+                    host: "host".into(),
+                };
+                let mut node = tree_node("c", credential, kind);
+                node.description = description.to_owned();
+                node
+            })
+            .collect()
+    }
+
+    fn replace_tree(st: &AppState, nodes: Vec<Node>) {
+        commands::with_store(st, |s| {
+            s.replace_tree(fernjo_core::Tree::from_children(nodes))
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// The export is refused with `code`, onto a new path and onto an existing file: nothing is
+    /// created in `out` and the existing file keeps its bytes.
+    fn assert_export_writes_nothing(
+        st: &AppState,
+        out: &Path,
+        password: Option<&SecretString>,
+        code: &str,
+    ) {
+        fs::create_dir_all(out).unwrap();
+        let existing = file(out, "existing.xml", b"keep me");
+        for target in [out.join("new.xml"), existing.clone()] {
+            let e = export_mremoteng_to(st, &target, None, password).unwrap_err();
+            assert_eq!(e.code, code, "{target:?}");
+        }
+        assert_eq!(fs::read(&existing).unwrap(), b"keep me");
+        // no new file, not even a temporary one
+        let names: Vec<_> = fs::read_dir(out)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["existing.xml"]);
+    }
+
+    #[test]
+    fn a_tree_too_deep_for_the_file_is_refused_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = st(&dir.path().join("d"));
+        // 60 levels: the most a fernjo tree holds, one more than the file may
+        let mut deep = connections_of(1, None, "").remove(0);
+        for _ in 0..59 {
+            let kind = NodeKind::Folder {
+                children: vec![deep],
+            };
+            deep = tree_node("f", None, kind);
+        }
+        replace_tree(&s, vec![deep]);
+        let e = export_mremoteng_precheck(&s, None, None).unwrap_err();
+        assert_eq!(e.code, "export_too_deep");
+        assert_export_writes_nothing(&s, &dir.path().join("out"), None, "export_too_deep");
+    }
+
+    #[test]
+    fn too_many_passwords_are_refused_and_write_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = st(&dir.path().join("d"));
+        unlocked(&s);
+        let entry = add_entry(&s, new_entry("shared", "pw"));
+        replace_tree(&s, connections_of(2000, Some(entry), ""));
+        let password = sec(EXPORT_MASTER);
+        let code = "export_too_many_passwords";
+        let e = export_mremoteng_precheck(&s, None, Some(&password)).unwrap_err();
+        assert_eq!(e.code, code);
+        assert_export_writes_nothing(&s, &dir.path().join("out"), Some(&password), code);
+    }
+
+    #[test]
+    fn a_tree_that_cannot_fit_into_the_file_is_refused_before_the_dialog_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = st(&dir.path().join("d"));
+        // more than 2 KB a connection in the file
+        replace_tree(&s, connections_of(20_000, None, ""));
+        let e = export_mremoteng_precheck(&s, None, None).unwrap_err();
+        assert_eq!(e.code, "export_too_large");
+        assert_export_writes_nothing(&s, &dir.path().join("out"), None, "export_too_large");
+    }
+
+    #[test]
+    fn a_file_that_turns_out_too_large_while_writing_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = st(&dir.path().join("d"));
+        // a line break takes five bytes in the file: only the writer can know that it is too much
+        replace_tree(&s, connections_of(2000, None, &"\n".repeat(4096)));
+        export_mremoteng_precheck(&s, None, None).unwrap();
+        assert_export_writes_nothing(&s, &dir.path().join("out"), None, "export_too_large");
+    }
+
     #[test]
     fn mremoteng_export_into_the_data_folder_is_refused() {
         let dir = tempfile::tempdir().unwrap();

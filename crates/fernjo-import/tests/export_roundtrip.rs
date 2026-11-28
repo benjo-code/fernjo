@@ -217,6 +217,59 @@ fn hosted(mut node: Node, name: &str) -> Node {
     node
 }
 
+/// What XML does not allow, and control characters it would allow but fernjo never writes.
+const UNWRITABLE: [char; 6] = ['\0', '\u{1}', '\u{1B}', '\u{9F}', '\u{FFFE}', '\u{FFFF}'];
+
+#[test]
+fn unwritable_characters_never_reach_the_file_and_are_reported() {
+    // what a synced or hand-edited tree could hold: all of them inside every text value
+    let hostile = |clean: &str| {
+        let (head, tail) = clean.split_at(2);
+        format!("{head}{}{tail}", String::from_iter(UNWRITABLE))
+    };
+    let mut settings = user(&hostile("admin"));
+    settings.domain = Some(hostile("CORP"));
+    let mut node = rdp(&hostile("server"), settings);
+    node.description = hostile("two\r\n\tlines");
+    node.kind = NodeKind::Connection {
+        protocol: Protocol::Rdp,
+        host: hostile("host.example"),
+    };
+    let export = plan(&Tree::from_children(vec![node]), None, None).unwrap();
+    let bytes = write(&export, None).unwrap();
+
+    // a strict parser takes the file, and it holds none of them
+    let text = std::str::from_utf8(&bytes).unwrap();
+    roxmltree::Document::parse(text).unwrap();
+    assert!(!text.chars().any(|c| UNWRITABLE.contains(&c)));
+
+    let document = read(&bytes, None).unwrap();
+    let import = import_plan(&document, "2026-11-28", &[]);
+    assert!(import.report.skipped.is_empty());
+    let NodeKind::Folder { children } = &import.folder.kind else {
+        panic!("the import is a folder");
+    };
+    let back = &children[0];
+    assert_eq!(back.name, "server");
+    assert_eq!(back.description, "two\r\n\tlines");
+    assert_eq!(back.settings.username.as_deref(), Some("admin"));
+    assert_eq!(back.settings.domain.as_deref(), Some("CORP"));
+    assert!(matches!(&back.kind, NodeKind::Connection { host, .. } if host == "host.example"));
+
+    let lines: Vec<(&str, &str)> = export
+        .report
+        .problems
+        .iter()
+        .map(|l| (l.path.as_str(), l.text.as_str()))
+        .collect();
+    let expected: Vec<String> = ["name", "description", "host", "username", "domain"]
+        .into_iter()
+        .map(|field| format!("characters that cannot be written were removed from its {field}"))
+        .collect();
+    let expected: Vec<(&str, &str)> = expected.iter().map(|t| ("server", t.as_str())).collect();
+    assert_eq!(lines, expected);
+}
+
 /// Three folder levels with settings at each, SSH and RDP, and local overrides.
 fn nested() -> (Tree, ExportCredentials) {
     let [outer, inner, own, bare_domain] = std::array::from_fn(|_| id());
