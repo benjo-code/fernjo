@@ -483,7 +483,9 @@ fn encrypt(plain: &str, password: &str, iterations: u32) -> String {
     let salt = [7u8; 16];
     let nonce = [9u8; 16];
     let mut derived = [0u8; 32];
-    pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password.as_bytes(), &salt, iterations, &mut derived);
+    // one byte per character, as mRemoteNG takes a password
+    let password: Vec<u8> = password.chars().map(|c| u8::try_from(c).unwrap()).collect();
+    pbkdf2::pbkdf2_hmac::<sha1::Sha1>(&password, &salt, iterations, &mut derived);
     let cipher = aes_gcm::AesGcm::<Aes256, U16>::new_from_slice(&derived).unwrap();
     let sealed = cipher
         .encrypt(

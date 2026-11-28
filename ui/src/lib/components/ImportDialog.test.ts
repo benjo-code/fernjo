@@ -715,6 +715,22 @@ describe("ImportDialog", () => {
     expect(input("mremoteng-password").value).toBe("");
   });
 
+  test("an_unusable_master_password_character_error_shows_under_the_field", async () => {
+    await setup({
+      exportMremoteng: async () => {
+        throw apiError("master_password_unsupported_character", "mRemoteNG cannot use that.");
+      },
+    });
+    await click("Export for mRemoteNG…");
+    await togglePasswords();
+    await typeMaster(MASTER);
+    await click("Save file…");
+    expect(document.querySelectorAll("[role=alert]")).toHaveLength(1);
+    expect(alert()?.id).toBe("mremoteng-password-error");
+    expect(alert()?.textContent).toContain("mRemoteNG cannot use that.");
+    expect(button("Start over")).toBeUndefined();
+  });
+
   test("another_mremoteng_export_error_shows_like_the_other_export_errors", async () => {
     await setup({
       exportMremoteng: async () => {

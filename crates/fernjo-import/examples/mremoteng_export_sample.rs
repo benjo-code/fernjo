@@ -19,8 +19,8 @@ use fernjo_import::mremoteng::write::write;
 use secrecy::SecretString;
 use serde_json::{Value, json};
 
-/// Non-ASCII, with a decomposed `e` that a Unicode normalisation would change.
-const MASTER: &str = "Master pässwörd e\u{301} 密码 🔑 <&>";
+/// Non-ASCII, within U+00FF: mRemoteNG takes one byte per character of a master password.
+const MASTER: &str = "Master pässwörd §°ÿ <&>";
 
 /// One node of the sample.
 struct Sample {

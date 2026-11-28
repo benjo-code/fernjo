@@ -1086,7 +1086,7 @@ mod tests {
     use fernjo_core::{Node, NodeId, NodeKind};
     use fernjo_import::backup::{self, BackupContents};
     use fernjo_vault::{EntryId, KdfParams, NewEntry, Secret};
-    use secrecy::SecretString;
+    use secrecy::{ExposeSecret, SecretString};
     use serde_json::{Value, json};
     use std::collections::BTreeMap;
     use std::fs;
@@ -2757,6 +2757,13 @@ mod tests {
         assert_eq!(e.code, "master_password_too_short");
         let e = export_mremoteng_to(&s, &out, None, Some(&short)).unwrap_err();
         assert_eq!(e.code, "master_password_too_short");
+        // mRemoteNG cannot use a character above U+00FF; refused before and while saving
+        let euro = sec("twelve chars \u{20ac}");
+        let e = export_mremoteng_precheck(&s, None, Some(&euro)).unwrap_err();
+        assert_eq!(e.code, "master_password_unsupported_character");
+        assert!(!e.message.contains(euro.expose_secret()));
+        let e = export_mremoteng_to(&s, &out, None, Some(&euro)).unwrap_err();
+        assert_eq!(e.code, "master_password_unsupported_character");
         assert_eq!(fs::read(&out).unwrap(), b"keep me");
         // a target that cannot be written is `save_failed`
         let e = export_mremoteng_to(&s, dir.path(), None, None).unwrap_err();

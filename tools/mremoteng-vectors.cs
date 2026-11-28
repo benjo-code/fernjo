@@ -9,7 +9,9 @@
 // produce; the passwords are synthetic and in clear). CI never runs this; the generated files are committed.
 //
 // Format: base64( salt[16] || nonce[16] || ciphertext || tag[16] ), AES-256-GCM with a 16-byte nonce and
-// the salt as associated data; key = PBKDF2-HMAC-SHA1 over the UTF-8 password bytes, 32-byte output.
+// the salt as associated data; key = PBKDF2-HMAC-SHA1, 32-byte output, over the password with one byte per
+// character (BouncyCastle's Pkcs5PasswordToBytes, which refuses a character above U+00FF, as mRemoteNG does).
+// The encrypted text is UTF-8.
 //
 // Check mode, the other direction: a file fernjo exported is parsed and decrypted without any fernjo code.
 //   cargo run -p fernjo-import --example mremoteng_export_sample -- <dir>
@@ -46,7 +48,7 @@ var cases = new (string Password, int Iterations, string Plaintext)[]
 {
     ("mR3m", 1000, "Passw0rd!"),
     ("custom key 1", 5000, "s3cret-for-host"),
-    ("pässwörd-密码-🔑", 1000, "Grüße, 世界 – 🔐"),
+    ("pässwörd-§°ÿ", 1000, "Grüße, 世界 – 🔐"),
     ("mR3m", 1000, string.Concat(Enumerable.Range(0, 2000).Select(i => (char)('a' + i % 26)))),
 };
 
@@ -343,7 +345,7 @@ static string? Decrypt(string secret, string password, int iterations)
 static byte[] DeriveKey(string password, byte[] salt, int iterations)
 {
     var gen = new Pkcs5S2ParametersGenerator();
-    gen.Init(Encoding.UTF8.GetBytes(password), salt, iterations);
+    gen.Init(PbeParametersGenerator.Pkcs5PasswordToBytes(password.ToCharArray()), salt, iterations);
     return ((KeyParameter)gen.GenerateDerivedMacParameters(256)).GetKey();
 }
 

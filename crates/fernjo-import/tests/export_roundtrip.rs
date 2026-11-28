@@ -481,7 +481,8 @@ fn non_ascii_names_passwords_and_master_survive() {
         ),
         "Beschreibung: äöüß 描述 🎉",
     )]);
-    let master = "Meister-Schlüssel 密码 🔐";
+    // the master password stays within U+00FF, which is all mRemoteNG can use
+    let master = "Meister-Schlüssel §°ÿ";
     let back = round_trip_with(&tree, None, Some(&creds), master);
     assert_eq!(
         back.rows(),

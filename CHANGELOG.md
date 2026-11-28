@@ -8,7 +8,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versio
 
 ### Added
 
-- Export for mRemoteNG (milestone 15): "Import, export & backup" can write all connections, or one folder, as a `confCons.xml` for mRemoteNG 1.76. Passwords are left out unless you tick "Include passwords" and set a master password of at least 12 characters; private keys are never exported. A report lists what could not be carried over. Not yet tried with a real mRemoteNG.
+- Export for mRemoteNG (milestone 15): "Import, export & backup" can write all connections, or one folder, as a `confCons.xml` for mRemoteNG 1.76. Passwords are left out unless you tick "Include passwords" and set a master password of at least 12 characters; private keys are never exported. A report lists what could not be carried over. mRemoteNG cannot use every character in a master password: letters such as ä, é and ß work, € and most non-Latin characters are refused.
 
 ### Changed
 
@@ -17,7 +17,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versio
 
 ### Fixed
 
-- Importing a password-protected mRemoteNG file now works; fernjo refused such a file as having a wrong key, even with the right one. Found by comparing fernjo with mRemoteNG's source code, not yet tried with a file saved by a real mRemoteNG.
+- Importing a password-protected mRemoteNG file now works, also with letters such as ä, é or ß in the password; fernjo refused such a file as having a wrong key, even with the right one.
 
 ## [0.4.0] - 2026-11-28
 
