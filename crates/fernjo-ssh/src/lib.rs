@@ -8,6 +8,7 @@ mod interaction;
 mod known_hosts;
 mod params;
 mod session;
+pub mod sftp;
 
 pub use auth_plan::{Attempt, AuthPlanner, Available, MAX_TOTAL, Offered};
 pub use error::SshError;

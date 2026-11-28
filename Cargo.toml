@@ -27,6 +27,8 @@ getrandom = "0.4.3"
 libc = "0.2.191"
 fernjo-fs = { path = "crates/fernjo-fs" }
 russh = { version = "0.65.1", default-features = false, features = ["flate2", "ring", "rsa"] }
+# SFTP for the file panel (M16): pinned exactly; `raw-string` keeps remote names as bytes
+russh-sftp = { version = "=4.0.0", features = ["raw-string"] }
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "io-util"] }
 roxmltree = "0.21.2"
 aes-gcm = { version = "0.11.1", features = ["zeroize"] }

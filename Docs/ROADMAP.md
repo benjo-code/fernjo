@@ -46,7 +46,7 @@ Overall roadmap for the project. Every milestone is sized so that it can be comp
 | – | **Release `v0.4.0`** – Automatic updates (M13 to M14) | – | ✅ done | – | 2026-11-28 |
 | 14.1 | Linux AppImage: icon in the dock and start menu | 1 – fernjo app | ✅ done | [Plan](superpowers/plans/2026-11-28-milestone-14.1-appimage-icon.md) | 2026-11-28 |
 | 15 | Export to mRemoteNG format | 1 – fernjo app | ✅ done | [Plan](superpowers/plans/2026-11-28-milestone-15-mremoteng-export.md) | 2026-11-28 |
-| 16 | SFTP file browser | 1 – fernjo app | 🟡 planned | [Plan](superpowers/plans/2026-11-28-milestone-16-sftp.md) | – |
+| 16 | SFTP file browser | 1 – fernjo app | 🔵 in progress | [Plan](superpowers/plans/2026-11-28-milestone-16-sftp.md) | – |
 | 17 | Security check and release readiness for v0.5.0 | 1 – fernjo app | ⬜ open | – | – |
 | – | **Release `v0.5.0`** – mRemoteNG export and file transfer (M14.1 to M17) | – | ⬜ open | – | – |
 | 18 | Split panes and broadcast input | 1 – fernjo app | ⬜ open | – | – |
@@ -778,7 +778,7 @@ Goal: The connection tree, or one folder of it, can be written as an mRemoteNG `
 - [x] Manual, owner: an exported file with passwords opens in the owner’s real mRemoteNG 1.76 with the master password, the tree looks right, the saved passwords connect, and a file without passwords opens without a master password prompt – 2026-11-28, run by Claude on the development VM at the owner’s request, not by the owner and not with an installed mRemoteNG of theirs: mRemoteNG 1.76.20 portable from the official release (maintainer’s signature valid) and fernjo from CI builds, scratch data and made-up passwords only. The first run (build of pull request #70) failed: a master password with an umlaut was refused by mRemoteNG, and fernjo refused a file mRemoteNG saved with such a password; fixed in pull request #71 (`DECISIONS.md` “M15: the bytes of an mRemoteNG file password”). Repeated with the Windows installer CI built for #71 (commit 2b1d8a8), unpacked without installing: both exports made through the dialog; the password export, master password with an umlaut, opened in mRemoteNG after one password prompt, a wrong password and a cancel did not open it; names, descriptions, hosts, protocols and order matched, and user names, domains, ports, display settings and the three saved passwords were as expected, read with mRemoteNG’s own loader and spot-checked in its window; an SSH connection and an RDP connection (password with non-ASCII characters) logged in with the saved passwords, confirmed in the server logs; the export without passwords opened without a prompt; a master password with a euro sign was refused under the field before any save dialog; a file saved by mRemoteNG’s own saver under an umlaut password imported into a fresh fernjo with the tree and saved passwords. Limits: the servers were throwaway containers (OpenSSH, and xrdp for RDP), so no login to a Windows host was tried; the file for the reverse direction was saved through mRemoteNG’s classes from a script, not through its menus; only version 1.76.20 was run.
 
 ## Milestone 16 – SFTP file browser
-**Status:** 🟡 planned · **Plan:** [2026-11-28-milestone-16-sftp.md](superpowers/plans/2026-11-28-milestone-16-sftp.md) · **Prerequisites:** M12
+**Status:** 🔵 in progress · **Plan:** [2026-11-28-milestone-16-sftp.md](superpowers/plans/2026-11-28-milestone-16-sftp.md) · **Prerequisites:** M12
 
 Goal: An open SSH tab can show the remote files next to the terminal, and the owner can download, upload, rename, delete and create folders without leaving fernjo.
 

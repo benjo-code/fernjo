@@ -15,6 +15,21 @@ Log of architecture and technology decisions. Newest entries on top.
 **Rejected alternatives:** <What else was considered and why not>
 -->
 
+## 2026-11-28 – M16: SFTP through `russh-sftp` 4.0.0
+**Context:** M16 adds a file panel to an SSH tab. It runs over a second channel of the tab's SSH connection (no second login), and the server is untrusted: it must not make fernjo allocate without limit or freeze the terminal. Design: `Docs/superpowers/specs/2026-11-28-m16-sftp-design.md`. Three ways of speaking SFTP were compared: (1) the crate `russh-sftp` with our own limits and transfer engine, (2) an own minimal client, (3) the system's `sftp`/`scp` programs.
+**Decision (owner: 1):**
+- **Library:** `russh-sftp = { version = "=4.0.0", features = ["raw-string"] }`, a dependency of `fernjo-ssh` only.
+- **Only `RawSftpSession`** is used, never the high-level `SftpSession`. Limits and the transfer engine are fernjo's own.
+- **Own pipe:** `russh-sftp` never gets the SSH channel. It talks to an in-memory pipe, and two tasks of fernjo's copy between the pipe and the channel, so fernjo can stop both at any moment and release both halves of the channel.
+- **Dependency check:** `cargo deny check` (cargo-deny 0.22.2) answered `advisories ok, bans ok, licenses ok, sources ok`, with no new ignore and no new licence. New in `Cargo.lock`: `russh-sftp` 4.0.0 (Apache-2.0), `dashmap` 6.2.1 (MIT), `hashbrown` 0.14.5 and `gloo-timers` 0.4.1 (MIT OR Apache-2.0), `jiff` 1.0.3 with `jiff-core` 1.0.2 and `jiff-static` 1.0.3 (Unlicense OR MIT).
+**Rationale:**
+- Little protocol code of our own, and the limits stay ours. `russh-sftp` 4.0.0 works on any `AsyncRead + AsyncWrite` stream, uses russh 0.65.1 (our locked version) in its own tests, and checks its maximum packet length (256 KiB) before it allocates a packet.
+- `=4.0.0`: the design rests on how exactly this version behaves (packet check, packet writing, timeouts), so an update is a deliberate step that checks those facts again.
+- `raw-string`: without this non-default feature file names are decoded lossily, so a name that is not UTF-8 could no longer be addressed. A test (`remote_names_keep_their_bytes`) does not compile without it.
+- No `SftpSession`: its `read_dir` collects the entries of a folder without a limit.
+- Our own pipe: russh delivers channel data inside the connection's task, so a channel nobody reads stalls the whole connection. The library's writing task does not watch for cancellation while a write waits for SSH window; if its reading task has ended (a bad or oversize packet), the window update is never processed and the terminal freezes. It hands out no task handles.
+**Rejected alternatives:** an own minimal client (full control, much more code to get right); the system's `sftp`/`scp` programs (second login, vault secrets given to another process, text parsing).
+
 ## 2026-11-28 – M15: the bytes of an mRemoteNG file password
 **Context:** the first run against a real mRemoteNG (1.76.20, signed portable build) showed that a master password with a non-ASCII character failed in both directions: mRemoteNG refused fernjo's export, and fernjo refused a file mRemoteNG had saved ("wrong key"). fernjo derived the key from the UTF-8 bytes of the password. mRemoteNG takes one byte per character (BouncyCastle `Pkcs5PasswordToBytes`, read in its source at `v1.76.20`, `v1.78.2-dev` and the nightly `20261111-v1.78.2-NB-(3782)`; read only, never copied), and fails on a character above U+00FF. The encrypted texts themselves are UTF-8 and were right. Our fixtures and `tools/mremoteng-vectors.cs` were written from the same wrong assumption, so every test agreed with fernjo.
 **Decision:**
