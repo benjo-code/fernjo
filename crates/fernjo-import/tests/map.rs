@@ -365,15 +365,113 @@ fn undecryptable_password_is_reported_and_the_node_imports_without_one() {
 // ---- report ----------------------------------------------------------------
 
 #[test]
-fn domain_without_password_is_partly_mapped() {
+fn domain_without_password_becomes_the_domain_setting() {
     let mut n = ssh("a");
     n.domain = "CORP".to_owned();
     let p = run(vec![n]);
-    assert_eq!(p.report.counts.partial, 1);
-    assert!(p.report.partial[0].text.contains("domain"));
-    // A domain that travels with a password is fully mapped.
-    let q = run(vec![pw(ssh("b"), "u", "CORP", "x")]);
-    assert_eq!(q.report.counts.partial, 0);
+    assert_eq!(
+        children(&p.folder)[0].settings.domain.as_deref(),
+        Some("CORP")
+    );
+    assert!(p.report.partial.is_empty());
+}
+
+#[test]
+fn a_domain_with_a_password_is_on_the_setting_and_on_the_entry() {
+    let p = run(vec![pw(ssh("a"), "u", "CORP", "x")]);
+    assert_eq!(
+        children(&p.folder)[0].settings.domain.as_deref(),
+        Some("CORP")
+    );
+    assert_eq!(p.entries[0].entry.domain.as_deref(), Some("CORP"));
+}
+
+#[test]
+fn an_inherited_domain_stays_unset() {
+    let mut n = inheriting(ssh("a"));
+    n.domain = "CORP".to_owned();
+    assert_eq!(children(&run(vec![n]).folder)[0].settings.domain, None);
+}
+
+fn rdp_inheriting_display() -> RawNode {
+    let mut n = conn("r", "RDP", "h");
+    n.inherit.resolution = true;
+    n.inherit.colors = true;
+    n
+}
+
+fn displaying(mut n: RawNode, resolution: &str, colors: &str) -> RawNode {
+    n.resolution = resolution.to_owned();
+    n.colors = colors.to_owned();
+    n
+}
+
+#[test]
+fn folder_display_settings_are_read_when_an_rdp_child_inherits_them() {
+    let f = displaying(
+        folder("F", vec![rdp_inheriting_display()]),
+        "Res1920x1080",
+        "Colors16Bit",
+    );
+    let p = run(vec![f]);
+    let f = &children(&p.folder)[0];
+    assert_eq!(
+        f.settings.rdp_resolution,
+        Some(RdpResolution::Fixed {
+            width: 1920,
+            height: 1080
+        })
+    );
+    assert_eq!(f.settings.rdp_color_depth, Some(16));
+    assert_eq!(children(f)[0].settings.rdp_color_depth, None);
+}
+
+#[test]
+fn folder_display_settings_nobody_inherits_stay_unset() {
+    let own = displaying(conn("r", "RDP", "h"), "FitToWindow", "Colors32Bit");
+    let mut shell = ssh("s");
+    shell.inherit.resolution = true;
+    shell.inherit.colors = true;
+    for kids in [vec![own], vec![shell], vec![]] {
+        let p = run(vec![displaying(
+            folder("F", kids),
+            "SmartSize",
+            "Colors256",
+        )]);
+        let f = &children(&p.folder)[0];
+        assert_eq!(
+            (f.settings.rdp_resolution, f.settings.rdp_color_depth),
+            (None, None)
+        );
+        assert!(!p.report.partial.iter().any(|l| l.path == "F"));
+    }
+}
+
+#[test]
+fn display_inheritance_passes_through_an_inheriting_folder() {
+    let mut mid = folder("M", vec![rdp_inheriting_display()]);
+    mid.inherit.resolution = true;
+    mid.inherit.colors = true;
+    let p = run(vec![displaying(
+        folder("F", vec![mid]),
+        "FitToWindow",
+        "Colors24Bit",
+    )]);
+    let f = &children(&p.folder)[0];
+    assert_eq!(f.settings.rdp_color_depth, Some(24));
+    assert_eq!(children(f)[0].settings.rdp_color_depth, None);
+}
+
+#[test]
+fn an_inherited_unsupported_folder_value_is_reported_on_the_folder() {
+    let p = run(vec![displaying(
+        folder("F", vec![rdp_inheriting_display()]),
+        "SmartSize",
+        "Colors256",
+    )]);
+    for needle in ["resolution \"SmartSize\"", "colour depth \"Colors256\""] {
+        assert!(find(&p.report.partial, "F", needle).is_some(), "{needle}");
+    }
 }
 
 #[test]

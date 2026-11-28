@@ -691,7 +691,7 @@
         {
           "id": "15",
           "title": "Export to mRemoteNG format",
-          "status": "planned",
+          "status": "in-progress",
           "plan": "superpowers/plans/2026-11-28-milestone-15-mremoteng-export.md",
           "prerequisites": ["12"],
           "goal": "The connection tree, or one folder of it, can be written as an mRemoteNG `confCons.xml` that mRemoteNG 1.76 opens, so the owner can move back to mRemoteNG or hand a tree to someone who uses it.",

@@ -15,8 +15,8 @@ use fernjo_vault::{EntryId, NewEntry, Secret};
 use secrecy::{ExposeSecret, SecretString};
 
 use super::file::{
-    MAX_DESCRIPTION_CHARS, MAX_HOST_CHARS, MAX_IDENTITY_CHARS, MAX_NAME_CHARS, RawDocument,
-    RawKind, RawNode,
+    Inherit, MAX_DESCRIPTION_CHARS, MAX_HOST_CHARS, MAX_IDENTITY_CHARS, MAX_NAME_CHARS,
+    RawDocument, RawKind, RawNode,
 };
 use crate::report::{Counts, MAX_LINE_CHARS, Report, ReportLine, cap};
 
@@ -147,6 +147,22 @@ fn map_colors(text: &str) -> Option<u8> {
         "Colors32Bit" => Some(32),
         _ => None,
     }
+}
+
+fn is_rdp(raw: &RawNode) -> bool {
+    matches!(raw.kind, RawKind::Connection)
+        && !raw.clipped.protocol
+        && raw.protocol.trim().eq_ignore_ascii_case("RDP")
+}
+
+/// Whether some RDP connection below the folder `raw` takes the folder's value of the setting
+/// whose inherit flag `field` reads: a direct child, or one reached through folders that inherit
+/// it as well. Recursion is bounded by the reader's nesting limit.
+fn inherited_below(raw: &RawNode, field: fn(&Inherit) -> bool) -> bool {
+    raw.children.iter().any(|c| {
+        field(&c.inherit)
+            && (is_rdp(c) || (matches!(c.kind, RawKind::Container) && inherited_below(c, field)))
+    })
 }
 
 fn display(s: &str) -> &str {
@@ -319,9 +335,17 @@ impl Builder {
         }
         self.clipped_lines(raw, trail);
         let (mut settings, credential_set, username_set) = self.settings(raw, name, trail, above);
-        if protocol == Some(Protocol::Rdp) {
-            self.rdp_display(raw, trail, &mut settings);
-        }
+        // A folder's display values matter only when an RDP connection below inherits them; real
+        // mRemoteNG files carry some value on every folder.
+        let (read_resolution, read_colors) = match protocol {
+            Some(Protocol::Rdp) => (true, true),
+            Some(Protocol::Ssh) => (false, false),
+            None => (
+                inherited_below(raw, |i| i.resolution),
+                inherited_below(raw, |i| i.colors),
+            ),
+        };
+        self.rdp_display(raw, trail, &mut settings, read_resolution, read_colors);
 
         let kind = match protocol {
             Some(protocol) => {
@@ -402,12 +426,19 @@ impl Builder {
         }
     }
 
-    /// Resolution and colour depth of an RDP connection, unless they are inherited. A value that has
-    /// no equivalent here is left unset and listed as partly mapped; an empty one (an old file) is
-    /// simply unset.
-    fn rdp_display(&mut self, raw: &RawNode, trail: &[&str], s: &mut Settings) {
+    /// Resolution and colour depth of a node, each only when asked for and not inherited. A value
+    /// that has no equivalent here is left unset and listed as partly mapped; an empty one (an old
+    /// file) is simply unset.
+    fn rdp_display(
+        &mut self,
+        raw: &RawNode,
+        trail: &[&str],
+        s: &mut Settings,
+        read_resolution: bool,
+        read_colors: bool,
+    ) {
         let resolution = raw.resolution.trim();
-        if !raw.inherit.resolution && !resolution.is_empty() {
+        if read_resolution && !raw.inherit.resolution && !resolution.is_empty() {
             match map_resolution(resolution) {
                 Some(r) => s.rdp_resolution = Some(r),
                 None => self.partly(
@@ -420,7 +451,7 @@ impl Builder {
             }
         }
         let colors = raw.colors.trim();
-        if !raw.inherit.colors && !colors.is_empty() {
+        if read_colors && !raw.inherit.colors && !colors.is_empty() {
             match map_colors(colors) {
                 Some(depth) => s.rdp_color_depth = Some(depth),
                 None => self.partly(
@@ -467,12 +498,12 @@ impl Builder {
         let own_domain =
             (!raw.inherit.domain && !raw.domain.is_empty()).then(|| raw.domain.clone());
         s.username.clone_from(&own_username);
+        s.domain.clone_from(&own_domain);
 
         if !raw.inherit.password {
             match &raw.password {
                 Some(password) => {
-                    s.credential =
-                        Some(self.entry_for(own_username, own_domain.clone(), password, name));
+                    s.credential = Some(self.entry_for(own_username, own_domain, password, name));
                 }
                 None => {
                     if raw.password_error {
@@ -505,17 +536,6 @@ impl Builder {
                     }
                 }
             }
-        }
-        if let Some(domain) = own_domain
-            && s.credential.is_none()
-        {
-            self.partly(
-                trail,
-                format!(
-                    "domain \"{}\" is not imported (no password to attach it to)",
-                    display(&domain)
-                ),
-            );
         }
         if !raw.inherit.username
             && raw.username.is_empty()

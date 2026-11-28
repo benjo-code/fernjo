@@ -714,10 +714,12 @@ fn values_exactly_at_their_caps_are_read_unchanged() {
     };
     assert_eq!(children[0].name, name);
     assert_eq!(children[0].description, descr);
-    // nothing was cut, so no line says so (the domain line is the unrelated "no password" one)
-    let lines = p.report.partial.iter().chain(&p.report.problems);
-    assert!(lines.clone().all(|l| !l.text.contains("longer than")));
-    assert_eq!(lines.count(), 1);
+    assert_eq!(
+        children[0].settings.domain.as_deref(),
+        Some(domain.as_str())
+    );
+    // nothing was cut, so there is no line at all
+    assert_eq!(p.report.partial.iter().chain(&p.report.problems).count(), 0);
 }
 
 #[test]

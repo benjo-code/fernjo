@@ -45,7 +45,7 @@ Overall roadmap for the project. Every milestone is sized so that it can be comp
 | 14 | Security check and release readiness for v0.4.0 | 1 – fernjo app | ✅ done | [Plan](superpowers/plans/2026-11-27-milestone-14-security-gate.md) | 2026-11-27 |
 | – | **Release `v0.4.0`** – Automatic updates (M13 to M14) | – | ✅ done | – | 2026-11-28 |
 | 14.1 | Linux AppImage: icon in the dock and start menu | 1 – fernjo app | ✅ done | [Plan](superpowers/plans/2026-11-28-milestone-14.1-appimage-icon.md) | 2026-11-28 |
-| 15 | Export to mRemoteNG format | 1 – fernjo app | 🟡 planned | [Plan](superpowers/plans/2026-11-28-milestone-15-mremoteng-export.md) | – |
+| 15 | Export to mRemoteNG format | 1 – fernjo app | 🔵 in progress | [Plan](superpowers/plans/2026-11-28-milestone-15-mremoteng-export.md) | – |
 | 16 | SFTP file browser | 1 – fernjo app | ⬜ open | – | – |
 | 17 | Security check and release readiness for v0.5.0 | 1 – fernjo app | ⬜ open | – | – |
 | – | **Release `v0.5.0`** – mRemoteNG export and file transfer (M14.1 to M17) | – | ⬜ open | – | – |
@@ -749,7 +749,7 @@ Owner report of 2026-11-28 with v0.4.0 on KDE Plasma, after choosing "Add" in fe
 Owner’s check of 2026-11-28 (KDE Plasma 6.8.3, Wayland, `XDG_DATA_HOME` unset): after logging out and in again the start menu and the dock show the icon, with the files unchanged. The icon folder existed before fernjo wrote into it. Why the running session did not pick the icon up is not established.
 
 ## Milestone 15 – Export to mRemoteNG format
-**Status:** 🟡 planned · **Plan:** [2026-11-28-milestone-15-mremoteng-export.md](superpowers/plans/2026-11-28-milestone-15-mremoteng-export.md) · **Prerequisites:** M12
+**Status:** 🔵 in progress · **Plan:** [2026-11-28-milestone-15-mremoteng-export.md](superpowers/plans/2026-11-28-milestone-15-mremoteng-export.md) · **Prerequisites:** M12
 
 Goal: The connection tree, or one folder of it, can be written as an mRemoteNG `confCons.xml` that mRemoteNG 1.76 opens, so the owner can move back to mRemoteNG or hand a tree to someone who uses it.
 
