@@ -157,8 +157,12 @@ fn not_found() -> CommandError {
     error("not_found", "there is no such session")
 }
 
+/// The refusal of the file commands, which the panel shows as it is.
 fn no_shell() -> CommandError {
-    error("session_not_connected", "the session has no running shell")
+    error(
+        "session_not_connected",
+        "The session is not connected; reconnect the tab to work with files.",
+    )
 }
 
 /// Locks, mapping a poisoned lock to the generic internal error.

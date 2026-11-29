@@ -82,8 +82,9 @@ pub struct DropNotice {
     y: f64,
 }
 
-/// Keeps a drop and says what to tell the UI; `None` for a drop without files, which changes
-/// nothing.
+/// Keeps the files of a drop and says what to tell the UI; `None` for a drop without files, which
+/// changes nothing. Only absolute paths count as files: Linux passes a dropped link that names no
+/// file on as a relative "path".
 fn receive(
     slot: &DropSlot,
     paths: &[PathBuf],
@@ -92,13 +93,18 @@ fn receive(
     windows: bool,
     now: Instant,
 ) -> Option<DropNotice> {
-    if paths.is_empty() {
+    let files: Vec<PathBuf> = paths
+        .iter()
+        .filter(|path| path.is_absolute())
+        .cloned()
+        .collect();
+    if files.is_empty() {
         return None;
     }
     let (x, y) = css_position(position.0, position.1, scale, windows);
     Some(DropNotice {
-        id: slot.put(paths.to_vec(), now),
-        count: paths.len(),
+        count: files.len(),
+        id: slot.put(files, now),
         x,
         y,
     })
@@ -181,11 +187,38 @@ mod tests {
         assert_eq!(css_position(300.0, 150.0, 1.5, false), (300.0, 150.0));
     }
 
+    /// An absolute path as this platform writes them.
+    fn absolute(name: &str) -> PathBuf {
+        let root = if cfg!(windows) { r"C:\" } else { "/" };
+        PathBuf::from(format!("{root}{name}"))
+    }
+
+    /// Linux hands over a dropped link that names no file as it is: a relative "path", which
+    /// would be read from wherever the app happens to run.
+    #[test]
+    fn only_absolute_paths_are_kept() {
+        let slot = DropSlot::default();
+        let now = Instant::now();
+        let others = [
+            PathBuf::from("https://example.org/a"),
+            PathBuf::from("a"),
+            PathBuf::from("./b"),
+        ];
+        assert!(receive(&slot, &others, (0.0, 0.0), 1.0, false, now).is_none());
+
+        let dropped = [others[0].clone(), absolute("a"), others[1].clone()];
+        let notice = receive(&slot, &dropped, (0.0, 0.0), 1.0, false, now).unwrap();
+        assert_eq!(notice.count, 1);
+        // a drop without a file leaves the pending one
+        assert!(receive(&slot, &others, (0.0, 0.0), 1.0, false, now).is_none());
+        assert_eq!(slot.take(notice.id, now), Some(vec![absolute("a")]));
+    }
+
     #[test]
     fn a_received_drop_is_kept_and_announced() {
         let slot = DropSlot::default();
         let now = Instant::now();
-        let dropped = [PathBuf::from("a"), PathBuf::from("b")];
+        let dropped = [absolute("a"), absolute("b")];
         let notice = receive(&slot, &dropped, (300.0, 150.0), 1.5, true, now).unwrap();
         assert_eq!((notice.count, notice.x, notice.y), (2, 200.0, 100.0));
         // a drop without files (a dragged text) is ignored and leaves the pending one
@@ -211,7 +244,7 @@ mod tests {
     #[test]
     fn the_notice_carries_no_path() {
         let slot = DropSlot::default();
-        let dropped = paths("/home/user/very-private.txt");
+        let dropped = [absolute("home/user/very-private.txt")];
         let notice = receive(&slot, &dropped, (1.0, 2.0), 1.0, false, Instant::now()).unwrap();
         let value = serde_json::to_value(&notice).unwrap();
         let mut keys: Vec<&str> = value

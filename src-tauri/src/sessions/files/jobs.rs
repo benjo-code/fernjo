@@ -280,10 +280,17 @@ impl State {
     }
 }
 
-fn unknown(what: &str) -> CommandError {
+fn unknown_job() -> CommandError {
     CommandError {
         code: "not_found".to_string(),
-        message: format!("there is no such {what}"),
+        message: "That transfer is not in the list any more.".to_string(),
+    }
+}
+
+fn unknown_question() -> CommandError {
+    CommandError {
+        code: "not_found".to_string(),
+        message: "That question is not open any more.".to_string(),
     }
 }
 
@@ -355,7 +362,7 @@ impl Files {
     /// `not_found` for an unknown job.
     pub(crate) fn cancel(&self, id: u64) -> Result<(), CommandError> {
         self.change(|state, changed| {
-            let job = state.job(id).ok_or_else(|| unknown("job"))?;
+            let job = state.job(id).ok_or_else(unknown_job)?;
             match job.state {
                 JobState::Waiting => {
                     job.cancel.cancel();
@@ -385,11 +392,11 @@ impl Files {
         answer: Overwrite,
     ) -> Result<(), CommandError> {
         self.change(|state, changed| {
-            let job = state.job(id).ok_or_else(|| unknown("job"))?;
+            let job = state.job(id).ok_or_else(unknown_job)?;
             let open = job
                 .question
                 .take_if(|open| open.view.id == question)
-                .ok_or_else(|| unknown("question"))?;
+                .ok_or_else(unknown_question)?;
             changed.push(job.view());
             // Fails only when the job stopped waiting, which ends it anyway.
             let _ = open.answer.send(answer);

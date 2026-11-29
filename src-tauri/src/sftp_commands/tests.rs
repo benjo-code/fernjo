@@ -778,6 +778,34 @@ async fn an_overwrite_question_waits_for_the_answer() {
     assert_eq!(kept(), "hello");
 }
 
+/// The panel shows these messages as they are.
+#[tokio::test]
+async fn the_refusals_of_the_panel_are_sentences() {
+    let mut r = rig(tree()).await;
+    let (_target, id, question) = asking(&mut r).await;
+    let skip = OverwriteAnswer::Skip;
+    let job = "That transfer is not in the list any more.";
+    for (refused, sentence) in [
+        (sftp_answer(&r.st, &r.id, id + 1, question, skip), job),
+        (
+            sftp_answer(&r.st, &r.id, id, question + 1, skip),
+            "That question is not open any more.",
+        ),
+        (sftp_cancel(&r.st, &r.id, 99), job),
+    ] {
+        assert_eq!(refused.unwrap_err().message, sentence);
+    }
+
+    let files = r.files();
+    files.session_ended();
+    let shell = "The session is not connected; reconnect the tab to work with files.";
+    let refused = sftp_open(&r.st, &r.id).await.unwrap_err();
+    assert_eq!(refused.message, shell);
+    // a command that has the panel already is refused with the same words
+    let planned = files.look(|_| Ok(())).unwrap_err();
+    assert_eq!(planned.message, shell);
+}
+
 #[test]
 fn overwrite_answers_and_upload_kinds_have_the_documented_wire_shapes() {
     for (wire, expected) in [
