@@ -13,6 +13,7 @@ use fernjo_vault::{
 };
 
 use crate::commands::CommandError;
+use crate::file_drop::DropSlot;
 use crate::idle_lock::IdleTracker;
 use crate::import_commands::Pending;
 use crate::sessions::SessionManager;
@@ -165,6 +166,8 @@ pub struct AppState {
     pub sessions: SessionManager,
     /// The folder the last download of this run went to; its dialog starts there. Not stored.
     pub last_download_dir: Mutex<Option<PathBuf>>,
+    /// The files last dropped on the window, until the UI uploads them or they expire.
+    pub file_drop: DropSlot,
     /// The import or restore that waits for inspect/apply (one at a time).
     pub pending: Mutex<Option<Pending>>,
     /// Set by `clear_pending` when it had to skip because an apply held the `pending` lock;
@@ -446,6 +449,7 @@ impl AppState {
             idle: IdleTracker::new(std::time::Instant::now(), std::time::SystemTime::now()),
             sessions: SessionManager::default(),
             last_download_dir: Mutex::new(None),
+            file_drop: DropSlot::default(),
             pending: Mutex::new(None),
             page_reloaded: AtomicBool::new(false),
             sync: Mutex::new(SyncRuntime::default()),

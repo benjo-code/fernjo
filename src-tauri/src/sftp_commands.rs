@@ -65,25 +65,38 @@
 //! * `sftp_upload(id, listing, kind)`: asks for files (`kind` `files`) or one folder (`folder`)
 //!   in a native dialog, then uploads them into the folder of that listing. `null` when the
 //!   dialog was cancelled.
+//! * `sftp_upload_dropped(id, listing, dropId)`: uploads the files of a drop (below) into the
+//!   folder of that listing. `drop_expired` when the drop was used, replaced by a newer one, is
+//!   30 s old or older than the page.
 //! * `sftp_cancel(id, job)`: a waiting job ends at once, a running one once it has cleaned up; a
 //!   finished one stays as it is.
 //! * `sftp_answer(id, job, question, answer)`: `answer` is `replace`, `skip`, `replaceAll`,
 //!   `skipAll` or `cancel` (ends the job).
 //! * `sftp_clear_finished(id)`: takes the finished jobs off the list and returns their ids.
 //!
-//! The first three need a running shell and a current listing, both checked before a dialog
-//! opens; a session that ended or reconnected while the dialog was open answers
-//! `sftp_session_ended` and nothing is transferred. The other three also work on a disconnected
-//! tab; an unknown job, or a question that is not open any more, is `not_found`.
+//! The first four need a running shell and a current listing, both checked before a dialog
+//! opens or a drop is taken (a refused drop stays usable); a session that ended or reconnected
+//! while the dialog was open answers `sftp_session_ended` and nothing is transferred. The other
+//! three also work on a disconnected tab; an unknown job, or a question that is not open any
+//! more, is `not_found`.
 //!
-//! No command takes a local path: the dialogs run here. What follows them is in
-//! [`sftp_download_to`] and [`sftp_upload_paths`], which take what a dialog (or a drop) brings
-//! and are not commands. They keep what the panel showed before the dialog: a panel that moved
-//! on meanwhile does not change where a job goes.
+//! ## Drops
+//!
+//! Files dropped on the window raise the event `files-drop` for the window `main` with
+//! `{id, count, x, y}`: the id of the drop, the number of items and the position in CSS pixels.
+//! Rust keeps the paths (`file_drop.rs`), one drop at a time. The UI uses a drop only when the
+//! position lies on the file panel of the visible tab, with `sftp_upload_dropped` for that tab
+//! and its listing; a drop anywhere else does nothing.
+//!
+//! No command takes a local path: the dialogs run here and a drop is named by its id. What
+//! follows them is in [`sftp_download_to`] and [`sftp_upload_paths`], which take what a dialog
+//! or a drop brings and are not commands. They keep what the panel showed before the dialog: a
+//! panel that moved on meanwhile does not change where a job goes.
 
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use fernjo_ssh::sftp::{
     EntryKind, Listing, Overwrite, RemotePath, SftpClient, SftpError, check_new_name, display_name,
@@ -478,6 +491,34 @@ pub async fn sftp_upload_paths(
     }
 }
 
+fn drop_expired() -> CommandError {
+    CommandError {
+        code: "drop_expired".to_string(),
+        message: "That drop is no longer available. Drop the files again.".to_string(),
+    }
+}
+
+/// Uploads the files of drop `drop_id` into the folder of `listing`, as a job. The session and
+/// the listing are checked first, so a refused upload leaves the drop; a job takes it.
+///
+/// # Errors
+/// `drop_expired`, and those of [`sftp_upload_paths`].
+pub async fn sftp_upload_dropped(
+    state: &AppState,
+    id: &str,
+    listing: u64,
+    drop_id: u64,
+) -> Result<u64, CommandError> {
+    let dropped = async {
+        let paths = state.file_drop.take(drop_id, Instant::now());
+        paths.map(Some).ok_or_else(drop_expired)
+    };
+    // a drop is never empty, so there is always a job
+    sftp_upload_paths(state, id, listing, dropped)
+        .await?
+        .ok_or_else(drop_expired)
+}
+
 /// Cancels a job.
 ///
 /// # Errors
@@ -638,6 +679,16 @@ pub mod handlers {
             }
         });
         super::sftp_upload_paths(&state, &id, listing, dialog).await
+    }
+
+    #[tauri::command]
+    pub async fn sftp_upload_dropped(
+        state: State<'_, AppState>,
+        id: String,
+        listing: u64,
+        drop_id: u64,
+    ) -> Result<u64, CommandError> {
+        super::sftp_upload_dropped(&state, &id, listing, drop_id).await
     }
 
     #[tauri::command]

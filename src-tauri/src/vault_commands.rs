@@ -2197,6 +2197,22 @@ mod tests {
                 assert!(matches!(r, Ok(Some(_))), "{r:?}");
                 format!("{}{}", j(r), guard_events(&w.st, &id, &events))
             }),
+            entry("sftp_upload_dropped", |w| {
+                use crate::sftp_commands::tests::{guard_events, guard_session_with_events};
+                let (id, events) = guard_session_with_events(&w.st);
+                let source = w._dir.path().join("table-drop");
+                fs::write(&source, "x").unwrap();
+                let open = block_on(crate::sftp_commands::sftp_open(&w.st, &id)).unwrap();
+                let drop_id = w.st.file_drop.put(vec![source], std::time::Instant::now());
+                let r = block_on(crate::sftp_commands::sftp_upload_dropped(
+                    &w.st,
+                    &id,
+                    open.listing,
+                    drop_id,
+                ));
+                assert!(r.is_ok(), "{r:?}");
+                format!("{}{}", j(r), guard_events(&w.st, &id, &events))
+            }),
             entry("sftp_cancel", |w| {
                 use crate::sftp_commands::tests::guard_session_with_events;
                 let (id, events) = guard_session_with_events(&w.st);

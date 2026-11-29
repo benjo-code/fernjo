@@ -1331,6 +1331,34 @@ async fn an_overtaken_read_does_not_wait_for_the_channel() {
     drop(opening);
 }
 
+/// A drop that is refused is still there for the folder the panel shows then.
+#[tokio::test]
+async fn a_refused_upload_keeps_the_drop() {
+    let mut r = rig(tree()).await;
+    let home = r.open().await;
+    let source = local_file(r.dir.path(), "up", 3);
+    let drop_id = r.st.file_drop.put(vec![source], std::time::Instant::now());
+    let stale = sftp_upload_dropped(&r.st, &r.id, home.listing + 1, drop_id);
+    assert_eq!(code(stale.await), "listing_stale");
+    let unknown = sftp_upload_dropped(&r.st, "nope", home.listing, drop_id);
+    assert_eq!(code(unknown.await), "not_found");
+
+    let id = sftp_upload_dropped(&r.st, &r.id, home.listing, drop_id)
+        .await
+        .unwrap();
+    r.events.job(id, "done").await;
+    assert!(r.control.exists("/home/user/up"));
+
+    // and then it is used up
+    let again = sftp_upload_dropped(&r.st, &r.id, home.listing, drop_id).await;
+    let again = again.unwrap_err();
+    assert_eq!(again.code, "drop_expired");
+    assert_eq!(
+        again.message,
+        "That drop is no longer available. Drop the files again."
+    );
+}
+
 /// The webview chooses no local path: every command of the file panel takes only ids, numbers,
 /// indices and fixed words.
 #[test]
@@ -1365,7 +1393,7 @@ fn no_sftp_command_takes_a_local_path() {
             assert!(allowed, "{name}: {arg}: {kind}");
         }
     }
-    assert_eq!(commands.len(), 10, "{commands:?}");
+    assert_eq!(commands.len(), 11, "{commands:?}");
 
     // the one text that is a path is a remote one: `NavTarget::Path`
     let (_, rest) = source.split_once("pub enum NavTarget {").unwrap();

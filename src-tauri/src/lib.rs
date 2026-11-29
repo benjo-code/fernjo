@@ -4,6 +4,7 @@ mod clipboard;
 mod commands;
 mod connect_plan;
 mod data_folder;
+mod file_drop;
 mod idle_lock;
 mod import_commands;
 pub mod mac_menu;
@@ -83,6 +84,8 @@ pub fn run() {
                 state.sessions.close_all();
                 // a picked or inspected import must not outlive the page that asked for it
                 state.clear_pending();
+                // nor a drop the page that was told about it
+                state.file_drop.clear();
             }
         })
         // Closing the window ends every session, so ask first while one is connected. The dialog
@@ -94,6 +97,15 @@ pub fn run() {
             }
             if matches!(event, tauri::WindowEvent::Focused(true)) {
                 window.state::<AppState>().sync_wake.focus();
+            }
+            // files for the file panel: Rust keeps the paths, the page learns where they fell
+            if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop {
+                paths,
+                position,
+                ..
+            }) = event
+            {
+                file_drop::dropped(window, paths, *position);
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<AppState>();
@@ -180,6 +192,7 @@ pub fn run() {
             sftp_commands::handlers::sftp_delete,
             sftp_commands::handlers::sftp_download,
             sftp_commands::handlers::sftp_upload,
+            sftp_commands::handlers::sftp_upload_dropped,
             sftp_commands::handlers::sftp_cancel,
             sftp_commands::handlers::sftp_answer,
             sftp_commands::handlers::sftp_clear_finished,
