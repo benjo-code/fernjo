@@ -663,6 +663,98 @@ describe("FilesStore", () => {
     }
   });
 
+  test("attention tells of a question first, then of jobs that wait or run", () => {
+    const s = setup();
+    expect(s.files.attention("t")).toBeNull();
+    s.files.job("t", transferJob(1, { state: "waiting" }));
+    expect(s.files.attention("t")).toBe("busy");
+    s.files.job("t", transferJob(1, { state: "running" }));
+    expect(s.files.attention("t")).toBe("busy");
+    const question = { id: 4, name: "a", linkTarget: false };
+    s.files.job("t", transferJob(1, { state: "running", question }));
+    s.files.job("t", transferJob(2, { state: "waiting" }));
+    expect(s.files.attention("t")).toBe("question");
+    expect(s.files.attention("other")).toBeNull();
+    s.files.job("t", transferJob(1, { state: "running" }));
+    expect(s.files.attention("t")).toBe("busy");
+    for (const [id, state] of [
+      [1, "failed"],
+      [2, "cancelled"],
+    ] as const) {
+      s.files.job("t", transferJob(id, { state }));
+    }
+    expect(s.files.attention("t")).toBeNull();
+  });
+
+  test("one transfer dialog per tab at a time, free again however it ends", async () => {
+    let reply = deferred<number | null>();
+    const s = await opened({
+      sftpDownload: () => reply.promise,
+      sftpUpload: () => reply.promise,
+      sftpUploadDropped: async () => 1,
+    });
+    const choice = { listing: 1, indices: [0] };
+    for (const end of [
+      () => reply.resolve(7),
+      () => reply.resolve(null),
+      () => reply.reject(apiError("too_many_jobs", "Too many transfers are waiting.")),
+      () => reply.reject(apiError("cancelled")),
+    ]) {
+      reply = deferred<number | null>();
+      const downloads = s.calls.sftpDownload.length;
+      const first = s.files.download("t", choice);
+      await s.files.download("t", choice);
+      await s.files.upload("t", "files");
+      await s.files.upload("t", "folder");
+      expect(s.calls.sftpDownload).toHaveLength(downloads + 1);
+      expect(s.calls.sftpUpload).toEqual([]);
+      // a drop opens no dialog
+      await s.files.uploadDropped("t", 3);
+      end();
+      await first;
+    }
+    expect(s.calls.sftpDownload).toHaveLength(4);
+    expect(s.calls.sftpUploadDropped).toHaveLength(4);
+
+    // an upload holds the place as well, and a message of the last action stays while it does
+    reply = deferred<number | null>();
+    const uploading = s.files.upload("t", "files");
+    await s.files.download("t", choice);
+    expect(s.calls.sftpUpload).toHaveLength(1);
+    expect(s.calls.sftpDownload).toHaveLength(4);
+    // another tab has its own
+    s.files.state("u", "connected");
+    s.files.toggle("u");
+    await tick();
+    const other = s.files.download("u", { listing: 2, indices: [0] });
+    expect(s.calls.sftpDownload).toHaveLength(5);
+    reply.resolve(null);
+    await Promise.all([uploading, other]);
+  });
+
+  test("an answer or cancel that comes too late is no error", async () => {
+    const gone = async () => {
+      throw apiError("not_found", "That question is not open any more.");
+    };
+    const s = await opened({ sftpAnswer: gone, sftpCancel: gone });
+    await s.files.answer("t", 2, 5, "skip");
+    await s.files.cancel("t", 2);
+    expect(s.calls.sftpAnswer).toHaveLength(1);
+    expect(s.calls.sftpCancel).toHaveLength(1);
+    expect(s.files.of("t").error).toBeNull();
+  });
+
+  test("another failure of an answer or cancel is shown", async () => {
+    const failing = async () => {
+      throw apiError("internal", "Something went wrong.");
+    };
+    const s = await opened({ sftpAnswer: failing, sftpCancel: failing });
+    for (const act of [() => s.files.answer("t", 2, 5, "skip"), () => s.files.cancel("t", 2)]) {
+      await act();
+      expect(s.files.of("t").error).toBe("Something went wrong.");
+    }
+  });
+
   test("delete and download take the selection in row order", async () => {
     const s = await opened({ sftpDelete: async () => 1, sftpDownload: async () => 2 });
     expect(s.files.selection("t")).toBeNull();

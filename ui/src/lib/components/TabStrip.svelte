@@ -7,6 +7,7 @@
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import Icon from "./Icon.svelte";
   import Lamp from "./Lamp.svelte";
+  import TransferMark from "./TransferMark.svelte";
 
   let {
     sessions,
@@ -27,7 +28,7 @@
     filesEnabled?: boolean;
     filesOpen?: boolean;
     onfiles?: () => void;
-    /** Knows whether closing a tab would stop transfers. */
+    /** Knows whether closing a tab would stop transfers, and which tabs need a look at them. */
     files?: FilesStore;
     mac?: boolean;
   } = $props();
@@ -40,6 +41,11 @@
 
   const filesHint = $derived(
     `Show or hide files (${shortcutKeys(shortcutFor("toggleFiles")!, mac)})`,
+  );
+
+  // The panel of the tab in front shows its transfers itself while it is open.
+  const hidden = $derived(
+    !filesOpen && sessions.activeId !== null ? (files?.attention(sessions.activeId) ?? null) : null,
   );
 
   const DRAG_THRESHOLD = 4;
@@ -195,6 +201,7 @@
       {@const active = tab.id === sessions.activeId}
       {@const mark = markFor(tab)}
       {@const text = caption(tab)}
+      {@const transfers = files?.attention(tab.id) ?? null}
       <div
         class="tab"
         class:active
@@ -231,6 +238,7 @@
               <Icon name="clipboard" size={12} />
             </span>
           {/if}
+          {#if transfers}<TransferMark state={transfers} />{/if}
           {#if text}<span class="caption">{text}</span>{/if}
         </button>
         {#if tab.state === "disconnected"}
@@ -281,6 +289,7 @@
     >
       <Icon name="folder" size={12} />
       Files
+      {#if hidden}<TransferMark state={hidden} />{/if}
     </button>
   </div>
 </div>

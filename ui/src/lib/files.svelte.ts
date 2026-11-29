@@ -60,6 +60,12 @@ const MAX_FINISHED = 100;
 /** Codes that only say the session is over; the tab itself shows that. */
 const SESSION_OVER = new Set(["session_not_connected", "sftp_session_ended"]);
 
+/**
+ * An answer or a cancel for what is gone already (a second quick click, a job that ended
+ * meanwhile): the list shows how things are.
+ */
+const TOO_LATE = "not_found";
+
 function unfinished(job: TransferJob): boolean {
   return job.state === "waiting" || job.state === "running";
 }
@@ -102,6 +108,8 @@ class Tab {
   owed = false;
   /** That came after the latest request was sent, so its listing may not show it either. */
   newer = false;
+  /** A native dialog of a download or an upload is asked for and not answered yet. */
+  picking = false;
   /** Where a Shift range starts. */
   anchor: number | null = null;
   /** Jobs taken off the list; ids are never used twice. */
@@ -276,15 +284,20 @@ export class FilesStore implements SessionListener {
 
   /** Downloads the chosen entries, or else the selection. */
   async download(tabId: string, chosen?: EntryChoice): Promise<void> {
-    await this.#onEntries(tabId, chosen ?? this.selection(tabId), (sid, choice) =>
-      this.#api.sftpDownload(sid, choice.listing, choice.indices),
+    const choice = chosen ?? this.selection(tabId);
+    await this.#oneDialog(tabId, () =>
+      this.#onEntries(tabId, choice, (sid, { listing, indices }) =>
+        this.#api.sftpDownload(sid, listing, indices),
+      ),
     );
   }
 
   async upload(tabId: string, kind: UploadKind): Promise<void> {
     const listing = this.of(tabId).listing?.listing;
     if (listing === undefined) return;
-    await this.#act(tabId, (sid) => this.#api.sftpUpload(sid, listing, kind));
+    await this.#oneDialog(tabId, () =>
+      this.#act(tabId, (sid) => this.#api.sftpUpload(sid, listing, kind)),
+    );
   }
 
   async uploadDropped(tabId: string, dropId: number): Promise<void> {
@@ -294,7 +307,7 @@ export class FilesStore implements SessionListener {
   }
 
   async cancel(tabId: string, job: number): Promise<void> {
-    await this.#act(tabId, (sid) => this.#api.sftpCancel(sid, job));
+    await this.#act(tabId, (sid) => this.#api.sftpCancel(sid, job), TOO_LATE);
   }
 
   async answer(
@@ -303,7 +316,7 @@ export class FilesStore implements SessionListener {
     question: number,
     answer: OverwriteAnswer,
   ): Promise<void> {
-    await this.#act(tabId, (sid) => this.#api.sftpAnswer(sid, job, question, answer));
+    await this.#act(tabId, (sid) => this.#api.sftpAnswer(sid, job, question, answer), TOO_LATE);
   }
 
   async clearFinished(tabId: string): Promise<void> {
@@ -319,6 +332,15 @@ export class FilesStore implements SessionListener {
   /** Whether a transfer or delete of the tab waits or runs. */
   unfinished(tabId: string): boolean {
     return this.of(tabId).jobs.some(unfinished);
+  }
+
+  /**
+   * What the tab strip marks, so that it is seen also while the panel is not: a question that waits
+   * for the user (the queue stands still until then), else a job that waits or runs.
+   */
+  attention(tabId: string): "question" | "busy" | null {
+    if (this.of(tabId).jobs.some((job) => job.question !== null)) return "question";
+    return this.unfinished(tabId) ? "busy" : null;
   }
 
   // --- session events --------------------------------------------------------------------------
@@ -449,8 +471,27 @@ export class FilesStore implements SessionListener {
     if (!before || !sameRows(before, listing)) this.#clearSelection(tab);
   }
 
-  /** A command about jobs: it answers no listing. */
-  async #act(tabId: string, call: (sid: string) => Promise<unknown>): Promise<void> {
+  /**
+   * Runs `ask`, which opens a native dialog, unless one of the tab is still pending: another click
+   * or key press must not stack a second one on it.
+   */
+  async #oneDialog(tabId: string, ask: () => Promise<void>): Promise<void> {
+    const tab = this.#tabs.get(tabId);
+    if (!tab || tab.picking) return;
+    tab.picking = true;
+    try {
+      await ask();
+    } finally {
+      tab.picking = false;
+    }
+  }
+
+  /** A command about jobs: it answers no listing. `ignored` is a code that is no error here. */
+  async #act(
+    tabId: string,
+    call: (sid: string) => Promise<unknown>,
+    ignored?: string,
+  ): Promise<void> {
     const tab = this.#tabs.get(tabId);
     const sid = this.#sessionIdOf(tabId);
     if (!tab || !sid) return;
@@ -461,7 +502,7 @@ export class FilesStore implements SessionListener {
       if (this.#tabs.get(tabId) !== tab) return;
       const { code, message } = toApiError(e);
       if (code === "listing_stale") this.#refresh(tabId, tab);
-      else if (code !== "cancelled") tab.view.error = message;
+      else if (code !== "cancelled" && code !== ignored) tab.view.error = message;
     }
   }
 

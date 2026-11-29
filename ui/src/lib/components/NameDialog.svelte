@@ -115,10 +115,12 @@
     outline: none;
   }
 
+  /* it can hold a file name from the server, which may be one long word */
   .title {
     margin: 0 0 var(--space-4);
     font-size: var(--text-md);
     font-weight: var(--weight-strong);
+    overflow-wrap: anywhere;
   }
 
   input {
