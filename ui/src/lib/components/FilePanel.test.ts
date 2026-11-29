@@ -520,6 +520,139 @@ describe("FilePanel", () => {
     expect(s.files.of("t").selected.size).toBe(10_000);
   });
 
+  test("F5 in the panel refreshes instead of reloading the app", async () => {
+    const s = await setup();
+    const refreshes = () => s.calls.sftpNavigate.length;
+    for (const el of [grid(), button("New folder"), button("var")]) {
+      const before = refreshes();
+      expect((await press("F5", {}, el)).defaultPrevented).toBe(true);
+      expect(refreshes()).toBe(before + 1);
+    }
+    expect(s.calls.sftpNavigate.every((c) => (c[1] as { to: string }).to === "refresh")).toBe(true);
+    // with a modifier it would reload too (Ctrl+F5): swallowed, nothing more
+    for (const init of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true, ctrlKey: true }]) {
+      expect((await press("F5", init)).defaultPrevented).toBe(true);
+    }
+    expect(refreshes()).toBe(3);
+  });
+
+  test("F5 on the panel's menus refreshes and closes them", async () => {
+    const s = await setup();
+    for (const enter of [() => rightClick(row("a.txt")), () => click(button("Upload…"))]) {
+      await enter();
+      const before = s.calls.sftpNavigate.length;
+      const item = menu()!.querySelector('[role="menuitem"]')!;
+      expect((await press("F5", {}, item)).defaultPrevented).toBe(true);
+      expect(s.calls.sftpNavigate.length).toBe(before + 1);
+      expect(s.calls.sftpNavigate.at(-1)![1]).toEqual({ to: "refresh" });
+      expect(menu()).toBeNull();
+    }
+  });
+
+  test("F5 is swallowed while a dialog is open", async () => {
+    const s = await setup();
+    const cases: [string, () => Promise<unknown>, () => Element, () => unknown][] = [
+      ["rename", async () => (await click(row("a.txt")), press("F2")), field, dialog],
+      ["new folder", () => click(button("New folder")), field, dialog],
+      [
+        "delete",
+        async () => (await click(row("a.txt")), press("Delete")),
+        () => button("Cancel"),
+        confirm,
+      ],
+    ];
+    for (const [name, enter, target, shown] of cases) {
+      await enter();
+      for (const el of [target(), document.body, grid()]) {
+        expect((await press("F5", {}, el)).defaultPrevented, name).toBe(true);
+      }
+      expect(shown(), name).not.toBeNull();
+      await press("Escape", {}, target());
+    }
+    expect(s.calls.sftpNavigate).toEqual([]);
+  });
+
+  test("F5 elsewhere is swallowed; the terminal and a remote desktop keep it", async () => {
+    const s = await setup();
+    const outside = document.createElement("div");
+    outside.innerHTML =
+      '<input id="filter" /><div class="xterm"><textarea></textarea></div>' +
+      "<div data-remote-desktop><canvas></canvas></div>";
+    document.body.append(outside);
+    for (const el of [document.body, outside.querySelector("#filter")!]) {
+      expect((await press("F5", {}, el)).defaultPrevented).toBe(true);
+    }
+    for (const el of [outside.querySelector("textarea")!, outside.querySelector("canvas")!]) {
+      expect((await press("F5", {}, el)).defaultPrevented).toBe(false);
+    }
+    expect(s.calls.sftpNavigate).toEqual([]);
+  });
+
+  test("F5 on a panel that is not connected is swallowed", async () => {
+    const s = await setup({}, { connected: false });
+    expect((await press("F5", {}, panel())).defaultPrevented).toBe(true);
+    expect((await press("F5", {}, document.body)).defaultPrevented).toBe(true);
+    expect(s.calls.sftpNavigate).toEqual([]);
+  });
+
+  test("without a panel F5 is left alone", async () => {
+    await setup();
+    unmount(mounted!);
+    mounted = null;
+    expect((await press("F5", {}, document.body)).defaultPrevented).toBe(false);
+  });
+
+  test("a click beside a dialog leaves the focus in it", async () => {
+    await setup();
+    const down = (el: Element) => {
+      const e = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+      el.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    await click(button("New folder"));
+    expect(down(dialog()!.parentElement!)).toBe(true);
+    // inside, the mouse works as usual (placing the caret, selecting text)
+    expect(down(field())).toBe(false);
+    await press("Escape", {}, field());
+    await click(row("a.txt"));
+    await press("Delete");
+    expect(down(confirm()!.parentElement!)).toBe(true);
+    expect(down(button("Cancel"))).toBe(false);
+  });
+
+  test("a refresh between the clicks of a double click does not retarget it", async () => {
+    const s = await setup();
+    for (const name of ["assets", "a.txt"]) {
+      await click(row(name), { detail: 1 });
+      await s.files.go("t", { to: "refresh" });
+      await settle();
+      await click(row(name), { detail: 2 });
+      row(name).dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      await settle();
+    }
+    expect(s.calls.sftpNavigate.map((c) => (c[1] as { to: string }).to)).toEqual([
+      "refresh",
+      "refresh",
+    ]);
+    expect(s.calls.sftpDownload).toEqual([]);
+    // the next double click, on one listing, works
+    await click(row("a.txt"), { detail: 1 });
+    await click(row("a.txt"), { detail: 2 });
+    row("a.txt").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+    await settle();
+    expect(s.calls.sftpDownload).toEqual([["sid", 3, [2]]]);
+  });
+
+  test("a double click that ends on another row does nothing", async () => {
+    const s = await setup();
+    await click(row("assets"), { detail: 1 });
+    await click(row("a.txt"), { detail: 2 });
+    row("a.txt").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+    await settle();
+    expect(s.calls.sftpDownload).toEqual([]);
+    expect(s.calls.sftpNavigate).toEqual([]);
+  });
+
   test("the row height is the one of the tree rows", () => {
     expect(tokens).toContain(`--row-height-tree: ${ROW_HEIGHT}px;`);
   });

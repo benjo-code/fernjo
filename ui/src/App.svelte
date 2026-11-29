@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount, untrack } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import { tauriApi, toApiError } from "./lib/api";
   import ConfirmDialog from "./lib/components/ConfirmDialog.svelte";
   import SettingsDialog from "./lib/components/SettingsDialog.svelte";
@@ -214,8 +214,17 @@
       (activeTab.state === "connected" || filesOpen),
   );
 
+  let sessionArea: SessionArea | undefined = $state();
+
   function toggleFiles() {
-    if (filesEnabled) files.toggle(activeTab!.id);
+    if (!filesEnabled) return;
+    const { id } = activeTab!;
+    // closing takes the focused element with it (the panel, or its context menu): the keyboard
+    // goes back to the terminal instead of nowhere
+    const inside =
+      filesOpen && document.activeElement?.closest("[data-files-panel], [role='menu']") != null;
+    files.toggle(id);
+    if (inside) void tick().then(() => sessionArea?.focusTerminal(id));
   }
 
   let sidebar: Sidebar | undefined = $state();
@@ -369,6 +378,7 @@
       {/if}
       {#if sessions.tabs.length > 0}
         <SessionArea
+          bind:this={sessionArea}
           {sessions}
           {vault}
           {files}

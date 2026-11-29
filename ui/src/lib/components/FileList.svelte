@@ -97,14 +97,20 @@
     return el ? { listing: Number(el.dataset.listing), index: Number(el.dataset.index) } : null;
   }
 
+  /** What the first click of a double click was on. */
+  let pressed: ReturnType<typeof rowOf> = null;
+
   function onclick(e: MouseEvent) {
     const row = rowOf(e);
+    if (e.detail < 2) pressed = row;
     if (row) files.select(tabId, row.index, { toggle: e.ctrlKey || e.metaKey, range: e.shiftKey });
   }
 
   function ondblclick(e: MouseEvent) {
     const row = rowOf(e);
     if (!row || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    // a listing that arrived between the clicks put another entry under the pointer
+    if (pressed?.listing !== row.listing || pressed.index !== row.index) return;
     void files.activate(tabId, row.listing, row.index);
   }
 

@@ -5,6 +5,8 @@ import { LAYOUT_KEY } from "./lib/layout.svelte";
 import { conn, mockApi, remoteEntry, remoteListing, vaultStatus } from "./lib/testing";
 import type { SessionEvent, SessionState } from "./lib/types";
 
+const terminal = vi.hoisted(() => ({ focused: 0 }));
+
 vi.mock("./lib/terminal/controller", () => ({
   TerminalController: class {
     cols = 80;
@@ -12,7 +14,9 @@ vi.mock("./lib/terminal/controller", () => ({
     mount() {}
     setVisible() {}
     fit() {}
-    focus() {}
+    focus() {
+      terminal.focused++;
+    }
     write() {}
     setOptions() {}
     refreshTheme() {}
@@ -129,6 +133,55 @@ test("the_shortcut_toggles_the_panel_and_open_is_per_tab", async () => {
   expect(panels()).toHaveLength(1);
   await chord();
   expect(panels()).toHaveLength(0);
+});
+
+test("closing_the_panel_with_the_focus_in_it_returns_the_focus_to_the_terminal", async () => {
+  const s = await start();
+  await s.open("web-01");
+  await s.state(0, "connected");
+  const grid = () => document.querySelector<HTMLElement>('[role="grid"]')!;
+  const press = async (el: Element) => {
+    el.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "E",
+        ctrlKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await settle();
+  };
+
+  // from the list
+  await chord();
+  grid().focus();
+  let before = terminal.focused;
+  await press(grid());
+  expect(panels()).toHaveLength(0);
+  expect(terminal.focused).toBe(before + 1);
+
+  // from the panel's context menu, which is not inside the panel's box
+  await chord();
+  grid().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  await settle();
+  const item = document.querySelector<HTMLElement>('[role="menuitem"]')!;
+  expect(document.activeElement).toBe(item);
+  before = terminal.focused;
+  await press(item);
+  expect(panels()).toHaveLength(0);
+  expect(terminal.focused).toBe(before + 1);
+
+  // focus elsewhere stays where it is; opening takes nothing either
+  const filter = document.querySelector<HTMLInputElement>("input")!;
+  filter.focus();
+  before = terminal.focused;
+  await press(filter);
+  expect(panels()).toHaveLength(1);
+  await press(filter);
+  expect(panels()).toHaveLength(0);
+  expect(terminal.focused).toBe(before);
+  expect(document.activeElement).toBe(filter);
 });
 
 test("an_rdp_tab_has_no_files", async () => {

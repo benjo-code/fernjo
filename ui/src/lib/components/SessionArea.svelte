@@ -31,6 +31,12 @@
     layout?: LayoutStore;
   } = $props();
 
+  const terminals = $state<Record<string, ReturnType<typeof TerminalView> | null>>({});
+
+  export function focusTerminal(tabId: string) {
+    terminals[tabId]?.focus();
+  }
+
   // what the shell's grid leaves beside the sidebar
   const areaWidth = $derived(layout ? layout.viewportWidth - layout.effectiveSidebarWidth : 0);
   const filesMax = $derived(clampFilesWidth(areaWidth, areaWidth));
@@ -70,6 +76,7 @@
             />
           {:else}
             <TerminalView
+              bind:this={terminals[tab.id]}
               {tab}
               {sessions}
               {settings}

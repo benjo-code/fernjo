@@ -47,7 +47,15 @@
   }
 </script>
 
-<div class="overlay">
+<!-- a click beside the dialog must not move the focus to the page behind it, where Escape would
+     be lost and Tab could reach the terminal -->
+<div
+  class="overlay"
+  role="presentation"
+  onmousedown={(e) => {
+    if (e.target === e.currentTarget) e.preventDefault();
+  }}
+>
   <div
     bind:this={dialog}
     class="dialog"

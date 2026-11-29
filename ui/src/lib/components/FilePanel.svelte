@@ -176,17 +176,31 @@
     }
   }
 
-  function onkeydown(e: KeyboardEvent) {
-    // in the web view F5 would reload the app and end every session
-    if (e.key !== "F5" || e.ctrlKey || e.metaKey || e.altKey) return;
+  let panel = $state<HTMLElement>();
+
+  /**
+   * In the web view F5 would reload the app and end every session, so while a panel is in the page
+   * it is swallowed wherever the focus is (in a menu or dialog, or on the body after the focused
+   * element went away). It refreshes the list only from the panel and its menu.
+   */
+  function onwindowkeydown(e: KeyboardEvent) {
+    if (e.key !== "F5") return;
+    const target = e.target instanceof Element ? e.target : null;
+    // the shell and the remote machine have their own use for it
+    if (target?.closest(".xterm, [data-remote-desktop]")) return;
     e.preventDefault();
-    if (view.connected) void files.go(tabId, { to: "refresh" });
+    if (dialog || e.ctrlKey || e.metaKey || e.altKey || !view.connected) return;
+    const inMenu = menu !== null && target?.closest('[role="menu"]') != null;
+    if (!inMenu && !panel?.contains(target)) return;
+    // the request first, then the menu (and with it the hold) goes
+    void files.go(tabId, { to: "refresh" });
+    menu = null;
   }
 </script>
 
-<!-- only catches F5 for whatever inside has the focus -->
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<section class="panel" aria-label="Files on the server" data-files-panel={tabId} {onkeydown}>
+<svelte:window onkeydown={onwindowkeydown} />
+
+<section bind:this={panel} class="panel" aria-label="Files on the server" data-files-panel={tabId}>
   <div class="bar">
     <button
       type="button"
