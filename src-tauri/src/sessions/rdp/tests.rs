@@ -10,7 +10,7 @@ use tokio::sync::Notify;
 use tokio::sync::mpsc::{Sender, UnboundedReceiver, channel};
 use tokio::time::timeout;
 
-use super::super::{PromptHub, Sink};
+use super::super::{Files, PromptHub, Sink};
 use crate::session_flow::InputBudget;
 
 const WAIT: Duration = Duration::from_secs(15);
@@ -67,8 +67,10 @@ fn recorder() -> (Channel<InvokeResponseBody>, Rec) {
 }
 
 fn shared_with(channel: Channel<InvokeResponseBody>, flow: FlowControl) -> Arc<Shared> {
+    let sink = Arc::new(Sink::new(channel));
     Arc::new(Shared {
-        sink: Arc::new(Sink::new(channel)),
+        files: Arc::new(Files::new(Arc::clone(&sink))),
+        sink,
         hub: Arc::new(PromptHub::default()),
         flow: Mutex::new(flow),
         wake: Notify::new(),

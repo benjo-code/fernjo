@@ -89,6 +89,9 @@
 //!   the session ends).
 //!
 //! No event carries a secret: prompts describe what is asked, answers travel UI to Rust only.
+//!
+//! The file panel of an SSH tab has its own commands, documented in `sftp_commands.rs`; its state
+//! per session is in `sessions/files.rs`.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -135,6 +138,10 @@ fn error(code: &str, message: impl Into<String>) -> CommandError {
 
 fn not_found() -> CommandError {
     error("not_found", "there is no such session")
+}
+
+fn no_shell() -> CommandError {
+    error("session_not_connected", "the session has no running shell")
 }
 
 /// Locks, mapping a poisoned lock to the generic internal error.
@@ -660,6 +667,8 @@ struct Shared {
     /// only while `size` is locked, so a new size is either read by the queued resize or queues
     /// a new one (see [`take_resize`]).
     resize_queued: AtomicBool,
+    /// The file panel (SSH only; an RDP session never gets a shell there).
+    files: Arc<Files>,
 }
 
 impl Shared {
@@ -682,8 +691,10 @@ impl Shared {
     }
 
     fn new(channel: Channel<InvokeResponseBody>, phase: Phase, size: (u32, u32)) -> Self {
+        let sink = Arc::new(Sink::new(channel));
         Self {
-            sink: Arc::new(Sink::new(channel)),
+            files: Arc::new(Files::new(Arc::clone(&sink))),
+            sink,
             hub: Arc::new(PromptHub::default()),
             flow: Mutex::new(FlowControl::default()),
             wake: Notify::new(),
@@ -965,9 +976,26 @@ impl SessionManager {
     /// `not_found`; `session_not_connected` while there is no shell.
     pub fn input(&self, id: &str, data: Vec<u8>) -> Result<(), CommandError> {
         let entry = self.entry(id)?;
-        entry.shared.queue(Op::Data(data), || {
-            error("session_not_connected", "the session has no running shell")
-        })
+        entry.shared.queue(Op::Data(data), no_shell)
+    }
+
+    /// The file panel of a session with a running shell.
+    ///
+    /// # Errors
+    /// `not_found`; `session_not_connected` without a shell (always for an RDP session).
+    pub(crate) fn files(&self, id: &str) -> Result<Arc<Files>, CommandError> {
+        let files = Arc::clone(&self.entry(id)?.shared.files);
+        if files.has_shell()? {
+            Ok(files)
+        } else {
+            Err(no_shell())
+        }
+    }
+
+    /// The file panel of a session, connected or not.
+    #[cfg(test)]
+    pub(crate) fn files_of(&self, id: &str) -> Arc<Files> {
+        Arc::clone(&self.entry(id).unwrap().shared.files)
     }
 
     /// Remembers the terminal size and tells the shell when there is one.
@@ -1145,10 +1173,12 @@ pub(crate) fn close_prompt(connected: usize, then: CloseThen) -> ClosePrompt {
 /// reading: the writer may hang in a write and never take `Op::Close`, but aborting `run` drops
 /// the events receiver, which makes `fernjo_ssh::Session` shut its socket down and fail that write
 /// (M11 review #22). `closed` is set under the `ops` lock, so a connect task that has not
-/// installed its queue yet closes its session in [`install_ops`] (M11 review #59).
+/// installed its queue yet closes its session in [`install_ops`] (M11 review #59). A command of the
+/// file panel that runs ends with `sftp_session_ended`.
 fn shut_down(entry: &Entry) {
     entry.shared.sink.close();
     entry.shared.hub.close();
+    entry.shared.files.session_ended();
     if let Ok(ops) = entry.shared.ops.lock() {
         entry.shared.closed.store(true, Ordering::SeqCst);
         if let Some(tx) = ops.as_ref() {
@@ -1226,6 +1256,7 @@ async fn run(shared: Arc<Shared>, params: ConnectParams) {
     };
     let (tx, ops) = unbounded_channel();
     install_ops(&shared, tx, |size| size != started_size);
+    shared.files.connected(session.sftp_opener());
     tauri::async_runtime::spawn(write_ops(session, ops, Arc::clone(&shared)));
     if let Ok(mut flow) = shared.flow.lock() {
         *flow = FlowControl::default();
@@ -1238,6 +1269,7 @@ async fn run(shared: Arc<Shared>, params: ConnectParams) {
         // Dropping the sender ends the writer, which drops (and so closes) the session.
         *slot = None;
     }
+    shared.files.session_ended();
     shared.disconnected(ended);
 }
 
@@ -1393,7 +1425,10 @@ async fn forward(shared: &Shared, mut rx: Receiver<SessionEvent>, connected_at: 
     }
 }
 
+mod files;
 mod rdp;
+
+pub(crate) use files::{Files, Panel, Shown};
 
 #[cfg(test)]
 mod tests;

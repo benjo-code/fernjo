@@ -1042,6 +1042,41 @@ async fn a_resize_burst_reaches_the_shell_with_the_last_size() {
 }
 
 #[tokio::test]
+async fn the_file_panel_follows_the_shell_of_its_session() {
+    use crate::sftp_commands::{NavTarget, sftp_navigate, sftp_open};
+    let Some(s) = server() else { return };
+    let r = rig_for(&s, false);
+    let (ch, mut rec) = recorder();
+    let id = open_session(&r.st, r.node, ch, 80, 24).unwrap();
+    drive(&r, &mut rec, &id, &s, false).await;
+    let home = timeout(WAIT, sftp_open(&r.st, &id)).await.unwrap().unwrap();
+    let root = sftp_navigate(
+        &r.st,
+        &id,
+        NavTarget::Crumb {
+            listing: home.listing,
+            index: 0,
+        },
+    );
+    assert_eq!(timeout(WAIT, root).await.unwrap().unwrap().path, "/");
+
+    session_input(&r.st, &id, b"exit\n".to_vec()).unwrap();
+    rec.wait_state("disconnected").await;
+    assert_eq!(
+        sftp_open(&r.st, &id).await.unwrap_err().code,
+        "session_not_connected"
+    );
+
+    reconnect_session(&r.st, &id, 80, 24).unwrap();
+    drive(&r, &mut rec, &id, &s, false).await;
+    // the folder shown before the reconnect, over a new channel
+    let again = timeout(WAIT, sftp_open(&r.st, &id)).await.unwrap().unwrap();
+    assert_eq!(again.path, "/");
+    assert!(again.listing > home.listing);
+    close_session(&r.st, &id).unwrap();
+}
+
+#[tokio::test]
 async fn host_key_prompt_is_emitted_and_answer_continues() {
     let Some(s) = server() else { return };
     let r = rig_for(&s, false);
@@ -1388,10 +1423,12 @@ fn the_confirmed_hosts_layer_is_the_device_file_or_memory_for_the_run() {
 
 fn entry_in(phase: Phase) -> Arc<Entry> {
     let (channel, _rec) = recorder();
+    let sink = Arc::new(Sink::new(channel));
     Arc::new(Entry {
         target: crate::connect_plan::Target::Node(uuid::Uuid::new_v4()),
         shared: Arc::new(Shared {
-            sink: Arc::new(Sink::new(channel)),
+            files: Arc::new(Files::new(Arc::clone(&sink))),
+            sink,
             hub: Arc::new(PromptHub::default()),
             flow: Mutex::new(FlowControl::default()),
             wake: Notify::new(),

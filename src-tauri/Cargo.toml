@@ -50,6 +50,8 @@ arboard = { version = "3.7", default-features = false, features = ["wayland-data
 [dev-dependencies]
 tempfile.workspace = true
 fernjo-hub = { path = "../crates/fernjo-hub" }
+# the file panel tests include the in-process fake SFTP server of `fernjo-ssh`
+russh-sftp.workspace = true
 # a paused clock for the timing tests of the RDP forwarder
 tokio = { workspace = true, features = ["test-util"] }
 # the mock runtime hosts the updater plugin in the feed tests

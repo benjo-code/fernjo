@@ -1847,6 +1847,17 @@ mod tests {
             .unwrap()
     }
 
+    use tauri::async_runtime::block_on;
+
+    /// Runs a file panel command that must answer a listing.
+    fn listed(
+        command: impl Future<Output = Result<crate::sftp_commands::ListingView, CommandError>>,
+    ) -> String {
+        let out = j(block_on(command));
+        assert!(out.contains("\"listing\""), "{out}");
+        out
+    }
+
     type Call = Box<dyn Fn(&World) -> String>;
 
     /// Every command function, called with sentinel secrets in play. When a command is
@@ -2100,6 +2111,40 @@ mod tests {
                     [PW, KEY].concat(),
                 ));
                 format!("{r}{}", dump(&events))
+            }),
+            // the file panel, on a session with a fake SFTP server: each call answers a listing
+            entry("sftp_open", |w| {
+                let id = crate::sftp_commands::tests::guard_session(&w.st);
+                listed(crate::sftp_commands::sftp_open(&w.st, &id))
+            }),
+            entry("sftp_navigate", |w| {
+                let id = crate::sftp_commands::tests::guard_session(&w.st);
+                listed(crate::sftp_commands::sftp_navigate(
+                    &w.st,
+                    &id,
+                    crate::sftp_commands::NavTarget::Refresh {},
+                ))
+            }),
+            entry("sftp_new_folder", |w| {
+                let id = crate::sftp_commands::tests::guard_session(&w.st);
+                let open = block_on(crate::sftp_commands::sftp_open(&w.st, &id)).unwrap();
+                listed(crate::sftp_commands::sftp_new_folder(
+                    &w.st,
+                    &id,
+                    open.listing,
+                    "new".into(),
+                ))
+            }),
+            entry("sftp_rename", |w| {
+                let id = crate::sftp_commands::tests::guard_session(&w.st);
+                let open = block_on(crate::sftp_commands::sftp_open(&w.st, &id)).unwrap();
+                listed(crate::sftp_commands::sftp_rename(
+                    &w.st,
+                    &id,
+                    open.listing,
+                    0,
+                    "renamed".into(),
+                ))
             }),
             entry("import_inspect", |w| {
                 let xml = w._dir.path().join("table.xml");
@@ -2518,6 +2563,7 @@ mod tests {
             include_str!("open_tabs.rs"),
             include_str!("clipboard.rs"),
             include_str!("updater.rs"),
+            include_str!("sftp_commands.rs"),
         ];
         // Only lines that start with the attribute count (not doc comments or strings), so
         // `#[tauri::command(async)]` and similar forms are counted too.

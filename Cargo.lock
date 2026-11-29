@@ -1748,6 +1748,7 @@ dependencies = [
  "fernjo-sync",
  "fernjo-vault",
  "reqwest",
+ "russh-sftp",
  "rustls",
  "secrecy",
  "semver",

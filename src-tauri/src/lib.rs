@@ -13,6 +13,7 @@ mod rdp_commands;
 mod session_commands;
 mod session_flow;
 mod sessions;
+mod sftp_commands;
 mod state;
 mod sync_commands;
 mod sync_port;
@@ -172,6 +173,10 @@ pub fn run() {
             session_commands::handlers::open_external_url,
             rdp_commands::handlers::rdp_input,
             rdp_commands::handlers::rdp_clipboard,
+            sftp_commands::handlers::sftp_open,
+            sftp_commands::handlers::sftp_navigate,
+            sftp_commands::handlers::sftp_new_folder,
+            sftp_commands::handlers::sftp_rename,
             import_commands::handlers::import_pick,
             import_commands::handlers::import_inspect,
             import_commands::handlers::import_apply,
