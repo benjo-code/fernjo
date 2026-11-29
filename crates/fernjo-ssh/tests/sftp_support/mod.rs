@@ -27,7 +27,7 @@ use tokio::task::JoinHandle;
 use handler::{Server, State, lock};
 pub use hooks::Hooks;
 pub use tree::{Content, Fake, generated_byte};
-use tree::{TYPE_MASK, resolve};
+use tree::{FILE, LINK, TYPE_MASK, put, resolve};
 
 /// The folder `realpath(".")` answers and relative paths start at.
 pub const HOME: &str = "/home/user";
@@ -53,6 +53,8 @@ pub enum Op {
     Open,
     Read,
     Rename,
+    Write,
+    Fsetstat,
 }
 
 /// How the server misbehaves. Several can be combined.
@@ -92,8 +94,32 @@ pub enum Behaviour {
     AnnounceSize(Vec<u8>, u64),
     /// `stat`, `lstat` and listings announce no size for the file at this path.
     NoSize(Vec<u8>),
+    /// `stat`, `lstat` and listings announce no permissions, so no type, for this path.
+    NoType(Vec<u8>),
+    /// `stat` and `lstat` of exactly this path are not permitted.
+    RefuseStat(Vec<u8>),
     /// `realpath` answers this, whatever was asked.
     Realpath(Vec<u8>),
+    /// `realpath` does not follow a link at the end of the path.
+    RealpathKeepsLinks,
+    /// No file and no folder can be made directly in this folder.
+    DenyCreate(Vec<u8>),
+    /// The greeting does not offer `posix-rename@openssh.com`, and the request is unknown.
+    NoPosixRename,
+    /// Every rename fails, the plain one and the POSIX one.
+    FailRename,
+    /// Setting the permissions of an open file is not permitted.
+    RefuseFsetstat,
+    /// Every write fails.
+    FailWrite,
+    /// A write from this offset on is never answered, and nothing after it is.
+    StallWriteAt(u64),
+    /// Closing a file that was open for writing fails.
+    FailClose,
+    /// Written bytes are only counted: a new file keeps its length, not its content.
+    CountWrites,
+    /// The path `.0` also names what is at `.1`, as on a file system that folds names.
+    Alias(Vec<u8>, Vec<u8>),
 }
 
 /// Looks into the running server and cuts its connection.
@@ -134,9 +160,43 @@ impl Control {
     }
 
     /// The changes carried out so far, in order, such as `"remove /a"`, `"rmdir /b"`,
-    /// `"mkdir /c"` and `"rename /old"`.
+    /// `"mkdir /c"`, `"rename /old"`, `"posix-rename /old"`, `"create /new"` and
+    /// `"fsetstat /file"`.
     pub fn changes(&self) -> Vec<String> {
         lock(&self.state).changes.clone()
+    }
+
+    /// The paths of the files that were written to, in order.
+    pub fn written_paths(&self) -> Vec<Vec<u8>> {
+        lock(&self.state).written_paths.iter().cloned().collect()
+    }
+
+    /// Bytes that arrived in writes.
+    pub fn written_bytes(&self) -> u64 {
+        lock(&self.state).written_bytes
+    }
+
+    /// Puts a file there, as another program on the server would.
+    pub fn put_file(&self, path: &str, bytes: &[u8]) {
+        let content = Content::Bytes(bytes.to_vec());
+        let tree = &mut lock(&self.state).tree;
+        put(tree, path.as_bytes(), FILE | 0o644, content);
+    }
+
+    /// Puts a link there, in place of whatever was at `path` and below it.
+    pub fn put_link(&self, path: &str, target: &str) {
+        let content = Content::Link(target.as_bytes().to_vec());
+        let mut state = lock(&self.state);
+        let below = format!("{path}/");
+        state
+            .tree
+            .retain(|key, _| !key.starts_with(below.as_bytes()));
+        put(&mut state.tree, path.as_bytes(), LINK | 0o777, content);
+    }
+
+    /// Takes away what is at `path`.
+    pub fn take(&self, path: &str) {
+        lock(&self.state).tree.remove(path.as_bytes());
     }
 
     /// Handles that are open now.

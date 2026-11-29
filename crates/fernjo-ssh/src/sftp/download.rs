@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tokio::io::AsyncWriteExt;
 
 use super::client::OpenHandle;
-use super::job::{Overwrites, shown};
+use super::job::{COMMIT_ATTEMPTS, NUMBER_ATTEMPTS, Overwrites, Renamed, Stop, shown};
 use super::target::{
     Approval, Blocked, Committed, Found, Identity, Listings, TempFile, check_folders, child,
     commit, create_temp, look,
@@ -25,11 +25,6 @@ use super::{
     OverwriteQuestion, Platform, Progress, REQUESTS_IN_FLIGHT, RemotePath, Report, SftpClient,
     SftpError, display_name, local_name,
 };
-
-/// Numbered names that are tried when the ones before them are taken on the disk.
-const NUMBER_ATTEMPTS: u32 = 10_000;
-/// How often a target may turn into something else just before the file gets its name.
-const COMMIT_ATTEMPTS: u32 = 3;
 
 /// Downloads `sources`, with everything in them, into the folder `target`.
 ///
@@ -97,24 +92,6 @@ async fn run<H: JobHooks>(
     Ok(())
 }
 
-/// Why an item ends early.
-enum Stop {
-    /// The whole job ends: cancelled, or the channel is gone.
-    Job(SftpError),
-    /// Only this item fails, with this sentence.
-    Item(String),
-}
-
-impl From<SftpError> for Stop {
-    fn from(error: SftpError) -> Self {
-        if error.is_lost() || error == SftpError::Cancelled {
-            Self::Job(error)
-        } else {
-            Self::Item(error.to_string())
-        }
-    }
-}
-
 impl From<Blocked> for Stop {
     fn from(blocked: Blocked) -> Self {
         Self::Item(blocked.to_string())
@@ -130,15 +107,6 @@ fn unwritten(error: io::Error) -> Stop {
 enum Kind {
     File,
     Folder,
-}
-
-/// Why an item gets another name than the one the server's name stands for.
-#[derive(Debug, Clone, Copy)]
-enum Renamed {
-    /// The name leads to something this job wrote.
-    Own,
-    /// The name is only another name for something that is there.
-    Alias,
 }
 
 /// Where an item goes.
@@ -197,19 +165,11 @@ impl<'a, H: JobHooks> Job<'a, H> {
             EntryKind::Folder => self.folder(index, item, claim, &folder, &remote).await,
             EntryKind::File => self.file(item, claim, &folder, &remote).await,
         };
-        match done {
-            Ok(()) => Ok(()),
-            Err(Stop::Job(error)) => Err(error),
-            Err(Stop::Item(sentence)) => {
-                self.tell(&remote, &sentence);
-                Ok(())
-            }
-        }
+        self.report.settle(remote.as_bytes(), done)
     }
 
     fn tell(&mut self, remote: &RemotePath, sentence: &str) {
-        let remote = shown(remote.as_bytes());
-        self.report.push(format!("{remote}: {sentence}"));
+        self.report.about(remote.as_bytes(), sentence);
     }
 
     /// The local name for `item`, claimed in the folder `claim` stands for.
@@ -236,12 +196,8 @@ impl<'a, H: JobHooks> Job<'a, H> {
             return;
         }
         let why = match name.renamed {
-            Some(Renamed::Own) => "this job already wrote something under that name",
-            Some(Renamed::Alias) => {
-                "the name stands for another file or folder here, which was left as it is"
-            }
-            None if name.given != name.local => "another item has the same name",
-            None => "the name cannot be used as it is on this device",
+            None if name.given == name.local => "the name cannot be used as it is on this device",
+            renamed => Renamed::why(renamed),
         };
         let given = shown(&name.given);
         self.tell(remote, &format!("saved as \"{given}\", because {why}."));
@@ -423,7 +379,7 @@ impl<'a, H: JobHooks> Job<'a, H> {
 
         // Ask before the transfer: a file that is to be kept costs nothing.
         let Some(mut place) = self.place(claim, folder, &mut name, Kind::File).await? else {
-            return Err(skipped());
+            return Err(Stop::skipped());
         };
         let handle = self
             .hooks
@@ -477,7 +433,7 @@ impl<'a, H: JobHooks> Job<'a, H> {
             if attempt < COMMIT_ATTEMPTS {
                 place = match self.place(claim, folder, &mut name, Kind::File).await? {
                     Some(place) => place,
-                    None => return Err(skipped()),
+                    None => return Err(Stop::skipped()),
                 };
             }
         }
@@ -600,8 +556,4 @@ impl<'a, H: JobHooks> Job<'a, H> {
             .map_err(|_| Stop::Item("It could not be written.".to_owned()))?
             .map_err(Stop::from)
     }
-}
-
-fn skipped() -> Stop {
-    Stop::Item("Skipped, the file that is there was kept.".to_owned())
 }

@@ -5,11 +5,13 @@
 //! every entry a listing brings counts, the unusable ones too, with all bytes of its name. A link
 //! is never followed: only what `lstat` calls a folder is opened.
 
+use russh_sftp::protocol::File;
+
 use super::client::OpenHandle;
 use super::job::shown;
 use super::{
-    EntryKind, JobHooks, JobLimits, MAX_EMPTY_REPLIES, Progress, RemotePath, Report, SftpClient,
-    SftpError, Stat, display_name,
+    Cancel, EntryKind, JobHooks, JobLimits, MAX_EMPTY_REPLIES, Progress, RemotePath, Report,
+    SftpClient, SftpError, Stat, display_name,
 };
 
 /// A file, folder, link or other thing a job has to handle.
@@ -66,14 +68,24 @@ struct Found {
 }
 
 /// What is left of the limits of a job.
-struct Budget {
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Budget {
     limits: JobLimits,
     items: usize,
     name_bytes: usize,
 }
 
 impl Budget {
-    fn take(&mut self, depth: usize, name: &[u8]) -> Result<(), SftpError> {
+    pub(super) fn new(limits: JobLimits) -> Self {
+        Self {
+            limits,
+            items: 0,
+            name_bytes: 0,
+        }
+    }
+
+    /// Counts one item `depth` levels down; a selected entry is level 1.
+    pub(super) fn take(&mut self, depth: usize, name: &[u8]) -> Result<(), SftpError> {
         self.items = self.items.saturating_add(1);
         self.name_bytes = self.name_bytes.saturating_add(name.len());
         if self.items > self.limits.items
@@ -100,11 +112,7 @@ pub(super) async fn walk<H: JobHooks>(
         client,
         hooks,
         report,
-        budget: Budget {
-            limits: client.limits(),
-            items: 0,
-            name_bytes: 0,
-        },
+        budget: Budget::new(client.limits()),
         walk: Walk {
             items: Vec::new(),
             roots: Vec::new(),
@@ -254,43 +262,60 @@ impl<H: JobHooks> Walker<'_, H> {
         depth: usize,
         pending: &mut Vec<Found>,
     ) -> Result<bool, SftpError> {
+        let (budget, report) = (&mut self.budget, &mut *self.report);
+        let mut complete = true;
         let cancel = self.hooks.cancel();
         let handle: OpenHandle = cancel.stop(self.client.open_folder(folder)).await?;
-        let mut complete = true;
-        let mut empty_replies = 0;
-        while let Some(files) = cancel.stop(self.client.read_batch(&handle)).await? {
-            let mut empty = true;
-            for file in files {
-                let name = file.filename.into_bytes();
-                if matches!(name.as_slice(), b"." | b"..") {
-                    continue;
-                }
-                empty = false;
-                self.budget.take(depth, &name)?;
-                // Unusable as in a listing, or too deep for a path to reach it.
-                if !super::path::is_listed_name(&name) || folder.join(&name).is_err() {
-                    complete = false;
-                    let folder = shown(folder.as_bytes());
-                    let name = shown(&name);
-                    self.report.push(format!(
-                        "{folder}: left out \"{name}\", this name cannot be used."
-                    ));
-                    continue;
-                }
-                let stat = Stat::from(file.attrs);
-                pending.push(Found {
-                    parent: Some(index),
-                    depth,
-                    name: name.into(),
-                    kind: stat.kind,
-                    size: stat.size,
-                });
+        for_each_entry(self.client, cancel, &handle, |file| {
+            let name = file.filename.into_bytes();
+            budget.take(depth, &name)?;
+            // Unusable as in a listing, or too deep for a path to reach it.
+            if !super::path::is_listed_name(&name) || folder.join(&name).is_err() {
+                complete = false;
+                let folder = shown(folder.as_bytes());
+                let name = shown(&name);
+                report.push(format!(
+                    "{folder}: left out \"{name}\", this name cannot be used."
+                ));
+                return Ok(());
             }
-            empty_replies = if empty { empty_replies + 1 } else { 0 };
-            if empty_replies == MAX_EMPTY_REPLIES {
-                return Err(SftpError::ListingFailed);
-            }
-        }
+            let stat = Stat::from(file.attrs);
+            pending.push(Found {
+                parent: Some(index),
+                depth,
+                name: name.into(),
+                kind: stat.kind,
+                size: stat.size,
+            });
+            Ok(())
+        })
+        .await?;
         Ok(complete)
     }
+}
+
+/// Reads an open folder to its end and hands every entry but `.` and `..` to `each`, whose error
+/// ends the read. So do 100 replies in a row without an entry.
+pub(super) async fn for_each_entry(
+    client: &SftpClient,
+    cancel: &Cancel,
+    folder: &OpenHandle,
+    mut each: impl FnMut(File) -> Result<(), SftpError> + Send,
+) -> Result<(), SftpError> {
+    let mut empty_replies = 0;
+    while let Some(files) = cancel.stop(client.read_batch(folder)).await? {
+        let mut empty = true;
+        for file in files {
+            if matches!(file.filename.as_bytes(), b"." | b"..") {
+                continue;
+            }
+            empty = false;
+            each(file)?;
+        }
+        empty_replies = if empty { empty_replies + 1 } else { 0 };
+        if empty_replies == MAX_EMPTY_REPLIES {
+            return Err(SftpError::ListingFailed);
+        }
+    }
+    Ok(())
 }

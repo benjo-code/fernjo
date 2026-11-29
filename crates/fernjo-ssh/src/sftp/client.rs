@@ -2,6 +2,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use russh_sftp::client::error::Error as ReplyError;
 use russh_sftp::client::{Config, RawSftpSession};
@@ -97,6 +98,9 @@ impl Link {
     }
 }
 
+/// The extension of OpenSSH for a rename that replaces its target in one step.
+const POSIX_RENAME: &str = "posix-rename@openssh.com";
+
 /// A client for one SFTP channel; clones share it. Dropping the last clone closes it.
 ///
 /// Once the channel is lost (see [`SftpError::is_lost`]) every call answers [`SftpError::Lost`].
@@ -110,6 +114,8 @@ struct Inner {
     cut: Arc<Cut>,
     gone: watch::Receiver<()>,
     options: SftpOptions,
+    /// Whether the greeting offered [`POSIX_RENAME`].
+    posix_rename: AtomicBool,
 }
 
 impl Drop for Inner {
@@ -160,13 +166,16 @@ impl SftpClient {
                 cut,
                 gone,
                 options,
+                posix_rename: AtomicBool::new(false),
             }),
         }
     }
 
     /// The protocol's greeting.
     pub(super) async fn greet(&self) -> Result<(), SftpError> {
-        self.request(self.inner.raw.init()).await?;
+        let version = self.request(self.inner.raw.init()).await?;
+        let offered = version.extensions.contains_key(POSIX_RENAME);
+        self.inner.posix_rename.store(offered, Ordering::Relaxed);
         Ok(())
     }
 
@@ -234,10 +243,7 @@ impl SftpClient {
         check_new_name(name)?;
         let path = parent.join(name.as_bytes())?;
         self.require_free(&path).await?;
-        let attrs = FileAttributes::empty();
-        self.request(self.inner.raw.mkdir(path.as_bytes().to_vec(), attrs))
-            .await?;
-        Ok(())
+        self.make_folder(&path).await
     }
 
     /// Gives `from` another name in the same folder; a link itself is renamed. Never replaces:
@@ -248,9 +254,7 @@ impl SftpClient {
         let folder = from.parent().ok_or(SftpError::InvalidPath)?;
         let to = folder.join(new_name.as_bytes())?;
         self.require_free(&to).await?;
-        let (from, to) = (from.as_bytes().to_vec(), to.as_bytes().to_vec());
-        self.request(self.inner.raw.rename(from, to)).await?;
-        Ok(())
+        self.rename_path(from, &to).await
     }
 
     /// Whether the channel is gone.
@@ -286,7 +290,8 @@ impl SftpClient {
         })
     }
 
-    async fn real_path(&self, path: Vec<u8>) -> Result<RemotePath, SftpError> {
+    /// `realpath`: the path the server resolves `path` to.
+    pub(super) async fn real_path(&self, path: Vec<u8>) -> Result<RemotePath, SftpError> {
         let name = self.request(self.inner.raw.realpath(path)).await?;
         let first = name.files.into_iter().next();
         RemotePath::new(first.ok_or(SftpError::InvalidPath)?.filename.into_bytes())
@@ -311,6 +316,81 @@ impl SftpClient {
         Ok(())
     }
 
+    /// Makes a folder, with the permissions the server gives.
+    pub(super) async fn make_folder(&self, path: &RemotePath) -> Result<(), SftpError> {
+        let attrs = FileAttributes::empty();
+        self.request(self.inner.raw.mkdir(path.as_bytes().to_vec(), attrs))
+            .await?;
+        Ok(())
+    }
+
+    /// The plain rename of the protocol. Whether it replaces what is at `to` depends on the
+    /// server; OpenSSH refuses.
+    pub(super) async fn rename_path(
+        &self,
+        from: &RemotePath,
+        to: &RemotePath,
+    ) -> Result<(), SftpError> {
+        let (from, to) = (from.as_bytes().to_vec(), to.as_bytes().to_vec());
+        self.request(self.inner.raw.rename(from, to)).await?;
+        Ok(())
+    }
+
+    /// Whether the server offers a rename that replaces its target in one step.
+    pub(super) fn has_posix_rename(&self) -> bool {
+        self.inner.posix_rename.load(Ordering::Relaxed)
+    }
+
+    /// Gives `from` the name `to`, replacing a file there in one step. Only where
+    /// [`Self::has_posix_rename`].
+    pub(super) async fn posix_rename(
+        &self,
+        from: &RemotePath,
+        to: &RemotePath,
+    ) -> Result<(), SftpError> {
+        let (from, to) = (from.as_bytes().to_vec(), to.as_bytes().to_vec());
+        self.request(self.inner.raw.posix_rename(from, to)).await?;
+        Ok(())
+    }
+
+    /// Sets the permission bits of an open file.
+    pub(super) async fn set_permissions(
+        &self,
+        file: &OpenHandle,
+        bits: u32,
+    ) -> Result<(), SftpError> {
+        let attrs = permissions(Some(bits));
+        self.request(async { self.inner.raw.fsetstat(file.id()?, attrs).await })
+            .await?;
+        Ok(())
+    }
+
+    /// Writes `data` to an open file at `offset`. The request goes out at once, not when the
+    /// future is first polled, so writes leave in the order of the calls; the future resolves with
+    /// the server's answer.
+    pub(super) fn write_at<'a>(
+        &'a self,
+        file: &OpenHandle,
+        offset: u64,
+        data: &[u8],
+    ) -> impl Future<Output = Result<(), SftpError>> + Send + use<'a> {
+        let sent = (!self.is_lost()).then(|| {
+            let handle = file.id()?;
+            self.inner.raw.write_nowait(handle, offset, data)
+        });
+        async move {
+            self.request(async move {
+                match sent {
+                    Some(sent) => sent?.await,
+                    // Not sent: `request` answers for the lost channel without waiting for this.
+                    None => Err(ReplyError::UnexpectedBehavior("closed".to_owned())),
+                }
+            })
+            .await?;
+            Ok(())
+        }
+    }
+
     async fn require_free(&self, path: &RemotePath) -> Result<(), SftpError> {
         match self.lstat(path).await? {
             Some(_) => Err(SftpError::NameExists),
@@ -324,27 +404,54 @@ impl SftpClient {
 
     /// Opens a file to read it.
     pub(super) async fn open_file(&self, path: &RemotePath) -> Result<OpenHandle, SftpError> {
-        self.open(path, Open::File(OpenFlags::READ)).await
+        self.open(path, Open::Read).await
+    }
+
+    /// Makes a new file to write it, never opening one that is there. `bits` are the permissions
+    /// it is asked for; without them the server gives its own.
+    ///
+    /// The handle owns the file until [`OpenHandle::keep`]: should it be dropped, also while the
+    /// reply is under way, the file is closed and removed.
+    pub(super) async fn create_file(
+        &self,
+        path: &RemotePath,
+        bits: Option<u32>,
+    ) -> Result<OpenHandle, SftpError> {
+        self.open(path, Open::New(bits)).await
     }
 
     /// Opens something in a task of its own: should the caller give up while the reply is under
     /// way, the task still receives the handle and, as nobody takes it, drops and so closes it.
     async fn open(&self, path: &RemotePath, what: Open) -> Result<OpenHandle, SftpError> {
         let client = self.clone();
-        let path = path.as_bytes().to_vec();
+        let path = path.clone();
         let runtime = tokio::runtime::Handle::current();
         tokio::spawn(async move {
             let raw = &client.inner.raw;
+            let bytes = path.as_bytes().to_vec();
+            let mut doomed = None;
             let reply = match what {
-                Open::Folder => client.request(raw.opendir(path)).await?,
-                Open::File(flags) => {
+                Open::Folder => client.request(raw.opendir(bytes)).await?,
+                Open::Read => {
                     let attrs = FileAttributes::empty();
-                    client.request(raw.open(path, flags, attrs)).await?
+                    client
+                        .request(raw.open(bytes, OpenFlags::READ, attrs))
+                        .await?
+                }
+                Open::New(bits) => {
+                    let flags = OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE;
+                    let reply = client
+                        .request(raw.open(bytes, flags, permissions(bits)))
+                        .await?;
+                    // Only now: a refused request made nothing that could be removed.
+                    doomed = Some(path);
+                    reply
                 }
             };
             Ok(OpenHandle {
                 client,
-                handle: reply.handle,
+                handle: Some(reply.handle),
+                doomed,
                 runtime,
             })
         })
@@ -363,7 +470,7 @@ impl SftpClient {
         folder: &OpenHandle,
     ) -> Result<Option<Vec<File>>, SftpError> {
         self.request(async {
-            match self.inner.raw.readdir(folder.handle.clone()).await {
+            match self.inner.raw.readdir(folder.id()?).await {
                 Err(ReplyError::Status(status)) if status.status_code == StatusCode::Eof => {
                     Ok(None)
                 }
@@ -383,7 +490,7 @@ impl SftpClient {
         len: u32,
     ) -> Result<Option<Vec<u8>>, SftpError> {
         self.request(async {
-            match self.inner.raw.read(file.handle.clone(), offset, len).await {
+            match self.inner.raw.read(file.id()?, offset, len).await {
                 Err(ReplyError::Status(status)) if status.status_code == StatusCode::Eof => {
                     Ok(None)
                 }
@@ -471,26 +578,95 @@ fn found(reply: Result<FileAttributes, SftpError>) -> Result<Option<Stat>, SftpE
     }
 }
 
+/// Attributes that carry these permission bits and nothing else.
+fn permissions(bits: Option<u32>) -> FileAttributes {
+    FileAttributes {
+        permissions: bits,
+        ..FileAttributes::empty()
+    }
+}
+
 /// What [`SftpClient::open`] opens.
 enum Open {
     Folder,
-    File(OpenFlags),
+    Read,
+    /// A file that is made, with these permission bits.
+    New(Option<u32>),
 }
 
-/// A handle that is open on the server. Dropping it sends `close` from a task of its own.
+/// A handle that is open on the server, and for a file being made, the duty to remove it.
+/// Dropping it sends `close` and then the removal from a task of its own.
 pub(super) struct OpenHandle {
     client: SftpClient,
-    handle: SftpHandle,
+    /// `None` once closed.
+    handle: Option<SftpHandle>,
+    /// A file that is to be removed unless [`OpenHandle::keep`] is called.
+    doomed: Option<RemotePath>,
     runtime: tokio::runtime::Handle,
+}
+
+impl OpenHandle {
+    /// Closes the handle and tells whether the server confirms it: a server may report a write
+    /// that failed only here.
+    pub(super) async fn close(&mut self) -> Result<(), SftpError> {
+        let Some(handle) = self.handle.take() else {
+            return Ok(());
+        };
+        self.client
+            .request(self.client.inner.raw.close(handle))
+            .await?;
+        Ok(())
+    }
+
+    /// Closes the handle and removes the file it made, if it is still to be removed. An error
+    /// means the file may still be there; a later call, or the drop, tries again.
+    pub(super) async fn discard(&mut self) -> Result<(), SftpError> {
+        // Whatever the close says, the file goes.
+        let _ = self.close().await;
+        let Some(path) = &self.doomed else {
+            return Ok(());
+        };
+        match self.client.remove_file(path).await {
+            Ok(()) | Err(SftpError::NotFound) => {
+                self.doomed = None;
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The file stays: it has another name now, or it may be the only copy.
+    pub(super) fn keep(&mut self) {
+        self.doomed = None;
+    }
+
+    /// Takes back [`Self::keep`]: the file at `path` is to be removed after all.
+    pub(super) fn doom(&mut self, path: RemotePath) {
+        self.doomed = Some(path);
+    }
+
+    fn id(&self) -> Result<SftpHandle, ReplyError> {
+        self.handle
+            .clone()
+            .ok_or_else(|| ReplyError::UnexpectedBehavior("the handle is closed".to_owned()))
+    }
 }
 
 impl Drop for OpenHandle {
     fn drop(&mut self) {
+        let (handle, doomed) = (self.handle.take(), self.doomed.take());
+        if handle.is_none() && doomed.is_none() {
+            return;
+        }
         let client = self.client.clone();
-        let handle = std::mem::take(&mut self.handle);
         self.runtime.spawn(async move {
-            // Nobody waits for the result; a lost channel still closes the client.
-            let _ = client.request(client.inner.raw.close(handle)).await;
+            // Nobody waits for the results; a lost channel still closes the client.
+            if let Some(handle) = handle {
+                let _ = client.request(client.inner.raw.close(handle)).await;
+            }
+            if let Some(path) = doomed {
+                let _ = client.remove_file(&path).await;
+            }
         });
     }
 }

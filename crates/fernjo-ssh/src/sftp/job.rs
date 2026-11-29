@@ -10,6 +10,10 @@ use super::{SftpError, display_name};
 
 /// Most report lines one job keeps; the others are only counted.
 pub const MAX_REPORT_LINES: usize = 100;
+/// Numbered names that are tried when the ones before them are taken.
+pub(super) const NUMBER_ATTEMPTS: u32 = 10_000;
+/// How often a target may turn into something else just before a file gets its name.
+pub(super) const COMMIT_ATTEMPTS: u32 = 3;
 /// Characters of a name or path in a report line that are shown at each end of it.
 const SHOWN_PART: usize = 120;
 
@@ -106,6 +110,25 @@ impl Report {
             self.more = self.more.saturating_add(1);
         }
     }
+
+    /// A line about the item at `path`.
+    pub(super) fn about(&mut self, path: &[u8], sentence: &str) {
+        let path = shown(path);
+        self.push(format!("{path}: {sentence}"));
+    }
+
+    /// What `done`, the handling of the item at `path`, means for the job: an item that failed
+    /// gets its line, an error that ends the job is returned.
+    pub(super) fn settle(&mut self, path: &[u8], done: Result<(), Stop>) -> Result<(), SftpError> {
+        match done {
+            Ok(()) => Ok(()),
+            Err(Stop::Job(error)) => Err(error),
+            Err(Stop::Item(sentence)) => {
+                self.about(path, &sentence);
+                Ok(())
+            }
+        }
+    }
 }
 
 /// How a job ended.
@@ -136,11 +159,60 @@ impl Outcome {
     }
 }
 
+/// Why the handling of an item of a transfer ends early.
+pub(super) enum Stop {
+    /// The whole job ends: cancelled, or the channel is gone.
+    Job(SftpError),
+    /// Only this item fails, with this sentence.
+    Item(String),
+}
+
+impl Stop {
+    /// The user wants the file that is there kept.
+    pub(super) fn skipped() -> Self {
+        Self::Item("Skipped, the file that is there was kept.".to_owned())
+    }
+}
+
+impl From<SftpError> for Stop {
+    fn from(error: SftpError) -> Self {
+        if error.is_lost() || error == SftpError::Cancelled {
+            Self::Job(error)
+        } else {
+            Self::Item(error.to_string())
+        }
+    }
+}
+
+/// Why an item of a transfer gets another name than its own.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Renamed {
+    /// The name leads to something this job wrote.
+    Own,
+    /// The name is only another name for something that is there.
+    Alias,
+}
+
+impl Renamed {
+    /// Why an item got a numbered name, for its report line.
+    pub(super) fn why(renamed: Option<Self>) -> &'static str {
+        match renamed {
+            Some(Self::Own) => "this job already wrote something under that name",
+            Some(Self::Alias) => {
+                "the name stands for another file or folder there, which was left as it is"
+            }
+            None => "another item has the same name",
+        }
+    }
+}
+
 /// The answers that hold for the rest of a job.
 #[derive(Debug, Default)]
 pub(super) struct Overwrites {
     /// Whether to replace, once "Replace all" or "Skip all" was answered.
     all: Option<bool>,
+    /// Whether that answer was given to a question about the file behind a link.
+    all_seen_link: bool,
 }
 
 impl Overwrites {
@@ -152,8 +224,12 @@ impl Overwrites {
         hooks: &H,
         question: OverwriteQuestion,
     ) -> Result<bool, SftpError> {
-        if let Some(all) = self.all {
-            return Ok(all);
+        // The file behind a link may be anywhere: "Replace all" covers it only if the user has
+        // seen such a question when giving that answer.
+        let link = question.link_target;
+        match self.all {
+            Some(all) if !link || !all || self.all_seen_link => return Ok(all),
+            _ => {}
         }
         let answer = hooks
             .cancel()
@@ -162,8 +238,10 @@ impl Overwrites {
         match answer {
             Overwrite::Replace => Ok(true),
             Overwrite::Skip => Ok(false),
-            Overwrite::ReplaceAll => Ok(*self.all.insert(true)),
-            Overwrite::SkipAll => Ok(*self.all.insert(false)),
+            Overwrite::ReplaceAll | Overwrite::SkipAll => {
+                self.all_seen_link = link;
+                Ok(*self.all.insert(answer == Overwrite::ReplaceAll))
+            }
             Overwrite::Cancel => Err(SftpError::Cancelled),
         }
     }

@@ -9,7 +9,7 @@ use super::{Behaviour, HOME, MTIME};
 pub(super) const TYPE_MASK: u32 = 0o170000;
 pub(super) const FOLDER: u32 = 0o040000;
 pub(super) const FILE: u32 = 0o100000;
-const LINK: u32 = 0o120000;
+pub(super) const LINK: u32 = 0o120000;
 const SOCKET: u32 = 0o140000;
 /// Links followed while resolving one path.
 const MAX_LINKS: usize = 40;
@@ -160,6 +160,16 @@ impl Fake {
         self.tree.insert(path.to_vec(), node);
         self
     }
+}
+
+/// Sets the node at `path`, whose folder is there.
+pub(super) fn put(tree: &mut Tree, path: &[u8], mode: u32, content: Content) {
+    let node = Node {
+        mode,
+        mtime: MTIME,
+        content,
+    };
+    tree.insert(path.to_vec(), node);
 }
 
 pub(super) fn join(folder: &[u8], name: &[u8]) -> Vec<u8> {

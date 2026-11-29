@@ -1,27 +1,32 @@
 //! The server side of the fake: one request at a time, against the tree in memory.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use russh_sftp::protocol::{
-    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, SftpHandle, SftpString, Status,
-    StatusCode,
+    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Packet, SftpHandle, SftpString,
+    Status, StatusCode, Version,
 };
 use russh_sftp::server::{self, StatusReply};
 use tokio::sync::mpsc;
 
 use super::tree::{
-    Content, FILE, FOLDER, Node, Tree, children, file, join, parent, resolve, with_mode,
+    Content, FILE, FOLDER, Node, TYPE_MASK, Tree, children, file, join, parent, put, resolve,
+    with_mode,
 };
 use super::{BATCH, Behaviour, HOME, MAX_PACKET_LEN, MTIME, Op};
 
-/// An open folder (what is still to be sent, and the replies so far) or an open file (its path).
+/// An open folder (what is still to be sent, and the replies so far) or an open file (its path,
+/// and whether it was opened for writing).
 #[derive(Default)]
 struct Open {
     pending: VecDeque<File>,
     replies: usize,
     file: Option<Vec<u8>>,
+    writing: bool,
 }
+
+const POSIX_RENAME: &str = "posix-rename@openssh.com";
 
 #[derive(Default)]
 pub(super) struct State {
@@ -31,6 +36,8 @@ pub(super) struct State {
     pub(super) readdirs: u64,
     /// Changes of the tree that were carried out, in order.
     pub(super) changes: Vec<String>,
+    pub(super) written_paths: BTreeSet<Vec<u8>>,
+    pub(super) written_bytes: u64,
 }
 
 impl State {
@@ -102,9 +109,32 @@ impl Server {
         Ok(())
     }
 
+    /// The path `path` stands for, see [`Behaviour::Alias`].
+    fn named<'a>(&'a self, path: &'a [u8]) -> &'a [u8] {
+        for behaviour in &self.behaviours {
+            if let Behaviour::Alias(other, real) = behaviour
+                && other == path
+            {
+                return real;
+            }
+        }
+        path
+    }
+
+    fn creatable(&self, path: &[u8]) -> Result<(), StatusReply> {
+        let folder = parent(path);
+        if self.has(|b| matches!(b, Behaviour::DenyCreate(denied) if *denied == folder)) {
+            return Err(status(StatusCode::PermissionDenied));
+        }
+        Ok(())
+    }
+
     fn attrs(&self, id: u32, path: &[u8], follow: bool) -> Result<Attrs, StatusReply> {
+        if self.has(|b| matches!(b, Behaviour::RefuseStat(at) if at == path)) {
+            return Err(status(StatusCode::PermissionDenied));
+        }
         let state = lock(&self.state);
-        let key = resolve(&state.tree, HOME.as_bytes(), path, follow, 0)
+        let key = resolve(&state.tree, HOME.as_bytes(), self.named(path), follow, 0)
             .ok_or_else(|| status(StatusCode::NoSuchFile))?;
         let mut attrs = state.tree[&key].attrs();
         self.announce(&key, &mut attrs);
@@ -117,6 +147,7 @@ impl Server {
             match behaviour {
                 Behaviour::AnnounceSize(at, size) if at == path => attrs.size = Some(*size),
                 Behaviour::NoSize(at) if at == path => attrs.size = None,
+                Behaviour::NoType(at) if at == path => attrs.permissions = None,
                 _ => {}
             }
         }
@@ -134,6 +165,19 @@ impl server::Handler for Server {
         status(StatusCode::OpUnsupported)
     }
 
+    async fn init(
+        &mut self,
+        _version: u32,
+        _extensions: HashMap<String, String>,
+    ) -> Result<Version, Self::Error> {
+        let mut version = Version::new();
+        if !self.has(|b| matches!(b, Behaviour::NoPosixRename)) {
+            let name = POSIX_RENAME.to_owned();
+            version.extensions.insert(name, "1".to_owned());
+        }
+        Ok(version)
+    }
+
     async fn realpath(&mut self, id: u32, path: SftpString) -> Result<Name, Self::Error> {
         self.gate(Op::Realpath).await;
         for behaviour in &self.behaviours {
@@ -142,7 +186,8 @@ impl server::Handler for Server {
             }
         }
         let state = lock(&self.state);
-        let key = resolve(&state.tree, HOME.as_bytes(), path.as_bytes(), true, 0)
+        let follow = !self.has(|b| matches!(b, Behaviour::RealpathKeepsLinks));
+        let key = resolve(&state.tree, HOME.as_bytes(), path.as_bytes(), follow, 0)
             .ok_or_else(|| status(StatusCode::NoSuchFile))?;
         names(id, vec![file(key, FileAttributes::default())])
     }
@@ -209,28 +254,145 @@ impl server::Handler for Server {
         Ok(Handle { id, handle })
     }
 
-    /// Opens a file to read it; links are followed.
+    /// Opens a file to read or write it; links are followed. With `CREATE` and `EXCLUDE` the
+    /// file is new.
     async fn open(
         &mut self,
         id: u32,
         filename: SftpString,
-        _pflags: OpenFlags,
-        _attrs: FileAttributes,
+        pflags: OpenFlags,
+        attrs: FileAttributes,
     ) -> Result<Handle, Self::Error> {
         self.gate(Op::Open).await;
-        self.permitted(filename.as_bytes())?;
+        let path = self.named(filename.as_bytes());
+        self.permitted(path)?;
+        let writing = pflags.contains(OpenFlags::WRITE);
         let mut state = lock(&self.state);
-        let key = resolve(&state.tree, HOME.as_bytes(), filename.as_bytes(), true, 0)
-            .ok_or_else(|| status(StatusCode::NoSuchFile))?;
+        let key = if pflags.contains(OpenFlags::CREATE | OpenFlags::EXCLUDE) {
+            self.creatable(path)?;
+            let key = vacant(&state.tree, path)?;
+            let mode = FILE | (attrs.permissions.unwrap_or(0o644) & !TYPE_MASK);
+            let content = if self.has(|b| matches!(b, Behaviour::CountWrites)) {
+                Content::Generated(0)
+            } else {
+                Content::Bytes(Vec::new())
+            };
+            put(&mut state.tree, &key, mode, content);
+            state.changed("create", &key);
+            key
+        } else {
+            resolve(&state.tree, HOME.as_bytes(), path, true, 0)
+                .ok_or_else(|| status(StatusCode::NoSuchFile))?
+        };
         let content = &state.tree[&key].content;
         if !matches!(content, Content::Bytes(_) | Content::Generated(_)) {
             return Err(status(StatusCode::Failure));
         }
         let handle = state.keep(Open {
             file: Some(key),
+            writing,
             ..Open::default()
         });
         Ok(Handle { id, handle })
+    }
+
+    async fn write(
+        &mut self,
+        id: u32,
+        handle: SftpHandle,
+        offset: u64,
+        data: Vec<u8>,
+    ) -> Result<Status, Self::Error> {
+        self.gate(Op::Write).await;
+        for behaviour in &self.behaviours {
+            match behaviour {
+                Behaviour::StallWriteAt(from) if offset >= *from => {
+                    std::future::pending::<()>().await;
+                }
+                Behaviour::FailWrite => return Err(status(StatusCode::Failure)),
+                _ => {}
+            }
+        }
+        let mut state = lock(&self.state);
+        let key = state
+            .handles
+            .get(handle.as_bytes())
+            .filter(|open| open.writing)
+            .and_then(|open| open.file.clone())
+            .ok_or_else(|| status(StatusCode::Failure))?;
+        state.written_bytes += data.len() as u64;
+        state.written_paths.insert(key.clone());
+        // A file that was removed or renamed meanwhile takes the bytes nowhere.
+        if let Some(node) = state.tree.get_mut(&key) {
+            let end = offset + data.len() as u64;
+            match &mut node.content {
+                Content::Bytes(bytes) => {
+                    let end = end as usize;
+                    bytes.resize(bytes.len().max(end), 0);
+                    bytes[offset as usize..end].copy_from_slice(&data);
+                }
+                Content::Generated(len) => *len = (*len).max(end),
+                _ => return Err(status(StatusCode::Failure)),
+            }
+        }
+        done(id)
+    }
+
+    async fn fsetstat(
+        &mut self,
+        id: u32,
+        handle: SftpHandle,
+        attrs: FileAttributes,
+    ) -> Result<Status, Self::Error> {
+        self.gate(Op::Fsetstat).await;
+        if self.has(|b| matches!(b, Behaviour::RefuseFsetstat)) {
+            return Err(status(StatusCode::PermissionDenied));
+        }
+        let mut state = lock(&self.state);
+        let key = state
+            .handles
+            .get(handle.as_bytes())
+            .and_then(|open| open.file.clone())
+            .ok_or_else(|| status(StatusCode::Failure))?;
+        if let Some(bits) = attrs.permissions
+            && let Some(node) = state.tree.get_mut(&key)
+        {
+            node.mode = (node.mode & TYPE_MASK) | (bits & !TYPE_MASK);
+            state.changed("fsetstat", &key);
+        }
+        done(id)
+    }
+
+    async fn extended(
+        &mut self,
+        id: u32,
+        request: String,
+        data: Vec<u8>,
+    ) -> Result<Packet, Self::Error> {
+        if request != POSIX_RENAME || self.has(|b| matches!(b, Behaviour::NoPosixRename)) {
+            return Err(status(StatusCode::OpUnsupported));
+        }
+        self.gate(Op::Rename).await;
+        let mut rest = data.as_slice();
+        let (from, to) = (string(&mut rest)?, string(&mut rest)?);
+        let to = self.named(&to);
+        self.permitted(&from)?;
+        self.permitted(to)?;
+        if self.has(|b| matches!(b, Behaviour::FailRename)) {
+            return Err(status(StatusCode::Failure));
+        }
+        let mut state = lock(&self.state);
+        let from = existing(&state.tree, &from)?;
+        if let Ok(old) = existing(&state.tree, to) {
+            if matches!(state.tree[&old].content, Content::Folder) {
+                return Err(status(StatusCode::Failure));
+            }
+            state.tree.remove(&old);
+        }
+        let to = vacant(&state.tree, to)?;
+        move_node(&mut state.tree, &from, &to);
+        state.changed("posix-rename", &from);
+        done(id).map(Packet::from)
     }
 
     async fn read(
@@ -338,7 +500,11 @@ impl server::Handler for Server {
 
     async fn close(&mut self, id: u32, handle: SftpHandle) -> Result<Status, Self::Error> {
         self.gate(Op::Close).await;
-        match lock(&self.state).handles.remove(handle.as_bytes()) {
+        let closed = lock(&self.state).handles.remove(handle.as_bytes());
+        match closed {
+            Some(open) if open.writing && self.has(|b| matches!(b, Behaviour::FailClose)) => {
+                Err(status(StatusCode::Failure))
+            }
             Some(_) => done(id),
             None => Err(status(StatusCode::Failure)),
         }
@@ -381,6 +547,7 @@ impl server::Handler for Server {
     ) -> Result<Status, Self::Error> {
         self.gate(Op::Mkdir).await;
         self.permitted(path.as_bytes())?;
+        self.creatable(path.as_bytes())?;
         let mut state = lock(&self.state);
         let key = vacant(&state.tree, path.as_bytes())?;
         let folder = Node {
@@ -402,25 +569,43 @@ impl server::Handler for Server {
     ) -> Result<Status, Self::Error> {
         self.gate(Op::Rename).await;
         self.permitted(oldpath.as_bytes())?;
+        if self.has(|b| matches!(b, Behaviour::FailRename)) {
+            return Err(status(StatusCode::Failure));
+        }
         let mut state = lock(&self.state);
         let from = existing(&state.tree, oldpath.as_bytes())?;
-        let to = vacant(&state.tree, newpath.as_bytes())?;
-        let below = join(&from, b"");
-        let moved: Vec<Vec<u8>> = state
-            .tree
-            .keys()
-            .filter(|key| **key == from || key.starts_with(&below))
-            .cloned()
-            .collect();
-        for key in moved {
-            if let Some(node) = state.tree.remove(&key) {
-                let new = [to.as_slice(), &key[from.len()..]].concat();
-                state.tree.insert(new, node);
-            }
-        }
+        let to = vacant(&state.tree, self.named(newpath.as_bytes()))?;
+        move_node(&mut state.tree, &from, &to);
         state.changed("rename", &from);
         done(id)
     }
+}
+
+/// Moves a node, with everything below it.
+fn move_node(tree: &mut Tree, from: &[u8], to: &[u8]) {
+    let below = join(from, b"");
+    let moved: Vec<Vec<u8>> = tree
+        .keys()
+        .filter(|key| key.as_slice() == from || key.starts_with(&below))
+        .cloned()
+        .collect();
+    for key in moved {
+        if let Some(node) = tree.remove(&key) {
+            let new = [to, &key[from.len()..]].concat();
+            tree.insert(new, node);
+        }
+    }
+}
+
+/// One string of the data of an extension: its length, then its bytes.
+fn string(data: &mut &[u8]) -> Result<Vec<u8>, StatusReply> {
+    let bad = || status(StatusCode::BadMessage);
+    let (len, rest) = data.split_first_chunk::<4>().ok_or_else(bad)?;
+    let (text, rest) = rest
+        .split_at_checked(u32::from_be_bytes(*len) as usize)
+        .ok_or_else(bad)?;
+    *data = rest;
+    Ok(text.to_vec())
 }
 
 /// The key of what is at `path`, a link itself.

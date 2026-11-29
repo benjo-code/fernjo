@@ -15,10 +15,8 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use super::local::{folded, same_file_name};
-use super::{Platform, temp_name};
+use super::{MAX_TEMP_NAME_LEN, Platform, temp_name};
 
-/// Longest name of a temporary file, in bytes.
-const MAX_TEMP_NAME_LEN: usize = 255;
 /// The Unix mode of a temporary file while it does not have its name.
 const PRIVATE_MODE: u32 = 0o600;
 /// The Unix mode a new file is asked for; the system takes away what the user does not give.

@@ -13,7 +13,9 @@ mod job;
 mod local;
 mod path;
 mod sever;
+mod source;
 mod target;
+mod upload;
 mod walk;
 mod window;
 
@@ -31,6 +33,7 @@ pub use job::{
 };
 pub use local::{LocalName, NameClaims, NameRefusal, Platform, local_name, temp_name};
 pub use path::{RemotePath, check_new_name, display_name};
+pub use upload::upload;
 
 /// Largest SFTP packet taken from a server.
 const MAX_PACKET_LEN: u32 = 256 * 1024;
@@ -38,6 +41,8 @@ const MAX_PACKET_LEN: u32 = 256 * 1024;
 const MAX_PATH_LEN: usize = 4096;
 /// Longest new name, in bytes.
 const MAX_NEW_NAME_LEN: usize = 255;
+/// Longest name of a temporary file of a transfer, in bytes.
+const MAX_TEMP_NAME_LEN: usize = 255;
 /// Longest local name: bytes, on Windows UTF-16 units.
 const MAX_LOCAL_NAME_LEN: usize = 255;
 /// Longest name taken from a listing, in bytes.
