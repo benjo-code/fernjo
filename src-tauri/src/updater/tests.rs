@@ -4,9 +4,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fernjo_core::{AppSettings, DataDirSource, settings};
+use tauri::ipc::{Channel, InvokeResponseBody};
 use tokio::sync::Notify;
 
 use super::*;
+use crate::connect_plan::Target;
 use crate::sync_runner::finish_is_dropped;
 
 type Log = Arc<Mutex<Vec<String>>>;
@@ -525,11 +527,59 @@ async fn a_confirmation_that_no_longer_applies_ends_nothing() {
     let asked = dialog
         .find("updater::commit_confirmed(then,")
         .expect("asked");
-    assert!(asked < dialog.find("sessions.close_all_and_wait()").unwrap());
-    // the install path waits for the transfers to clean up as well
+    assert!(asked < dialog.find("sessions.close_all()").unwrap());
+    // neither the dialog nor the install path waits before the install has begun: a close
+    // during such a wait would be let through
+    let dialog = &dialog[..dialog.find("\n}").unwrap()];
     let updater = include_str!("../updater.rs");
-    assert!(updater.contains("sessions.close_all_and_wait();"));
-    assert!(!updater.contains("sessions.close_all();"));
+    for source in [dialog, updater] {
+        assert!(!source.contains("close_all_and_wait"));
+    }
+}
+
+/// The install waits for transfers to remove their temporary files, and does so as an install in
+/// progress: a close during that wait is refused, so it can neither lose the install nor end the
+/// process while the files are replaced.
+#[tokio::test]
+async fn the_install_waits_for_transfers_and_refuses_a_close_meanwhile() {
+    let (backend, host, log) = setup();
+    host.0.connected.store(1, Ordering::SeqCst);
+    run_check(&*backend, &host, true).await;
+    assert_eq!(
+        run_install(&*backend, &host).await.state,
+        UpdateState::Ready
+    );
+    // a disconnected tab with a job that is still returning
+    let state = host.state();
+    let target = Target::Quick(fernjo_core::parse_quick("u@127.0.0.1:1").unwrap());
+    let channel = Channel::new(|_: InvokeResponseBody| Ok(()));
+    let id = state
+        .sessions
+        .restore(state, target, channel, 80, 24)
+        .unwrap();
+    let gate = state.sessions.files_of(&id).leave_a_job_returning().await;
+    // what a confirmed install does before it gets here
+    assert!(commit_confirmed(CloseThen::Install, &host.0.rt));
+    state.sessions.close_all();
+    // `finish_after_push` sets it when a sync push runs first
+    state.sync_closing.store(true, Ordering::SeqCst);
+    let install = {
+        let (backend, host) = (Arc::clone(&backend), host.clone());
+        std::thread::spawn(move || finish_install(&*backend, &host))
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !installing(&host.0.rt) {
+        assert!(std::time::Instant::now() < deadline, "no install began");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(logged(&log), ["download"], "it replaced files meanwhile");
+    // what the window's close request and an exit without a code ask
+    assert!(install_blocks_exit(installing(&host.0.rt), None));
+    drop(gate);
+    install.join().unwrap();
+    assert_eq!(logged(&log), ["download", "install", "restart"]);
+    assert!(!host.state().sync_closing.load(Ordering::SeqCst));
 }
 
 #[tokio::test]

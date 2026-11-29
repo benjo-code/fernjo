@@ -1092,8 +1092,11 @@ async fn a_shell_that_exits_during_an_upload_keeps_the_tab() {
         .unwrap()
         .set_len(64 * 1024 * 1024)
         .unwrap();
-    let folder = fernjo_ssh::sftp::RemotePath::new(home.path.into_bytes()).unwrap();
-    sftp_upload_paths(&r.st, &id, folder, vec![source]).unwrap();
+    let dialog = async { Ok(Some(vec![source])) };
+    sftp_upload_paths(&r.st, &id, home.listing, dialog)
+        .await
+        .unwrap()
+        .expect("a job");
     let deadline = Instant::now() + WAIT;
     let mut typed = false;
     let (mut disconnected, mut job) = (None, None);
@@ -1131,6 +1134,72 @@ async fn a_shell_that_exits_during_an_upload_keeps_the_tab() {
         "The session has ended; reconnect the tab to work with files again."
     );
     close_session(&r.st, &id).unwrap();
+}
+
+/// A restored tab, which is a disconnected one.
+fn disconnected_tab(r: &Rig) -> String {
+    let (ch, _rec) = recorder();
+    let target = crate::open_tabs::TargetView {
+        node: Some(r.node),
+        quick: None,
+    };
+    crate::session_commands::restore_session(&r.st, target, ch, 80, 24).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_apps_end_waits_for_a_job_of_a_disconnected_tab() {
+    let r = rig("127.0.0.1", 1, "u", "p", false);
+    let files = r.st.sessions.files_of(&disconnected_tab(&r));
+    let gate = files.leave_a_job_returning().await;
+    assert!(files.has_unfinished());
+    let returns = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        drop(gate);
+    });
+    let started = Instant::now();
+    r.st.sessions.close_all_and_wait();
+    assert!(started.elapsed() >= Duration::from_millis(300));
+    assert!(!files.has_unfinished());
+    returns.join().unwrap();
+}
+
+/// A lost connection leaves no closed tab behind, so the app's end has to close the tabs itself:
+/// only that counts a job that is still returning.
+#[test]
+fn the_apps_exit_closes_every_tab_and_waits() {
+    let lib = include_str!("../lib.rs");
+    let run = &lib[lib.find(".run(|app, event|").unwrap()..];
+    let run = &run[..run.find("RunEvent::ExitRequested").unwrap()];
+    assert!(run.contains("RunEvent::Exit)"), "{run}");
+    assert!(run.contains("sessions.close_all_and_wait();"), "{run}");
+}
+
+#[tokio::test]
+async fn closing_a_reconnecting_tab_ends_its_connect_task_at_once() {
+    let r = rig("127.0.0.1", 1, "u", "p", false);
+    for (phase, at_once) in [
+        (Phase::Connecting, true),
+        (Phase::NeedsVault, true),
+        (Phase::Connected, false),
+    ] {
+        let id = disconnected_tab(&r);
+        // a job of the connection before is still returning, so the shutdown waits for it
+        let gate = r.st.sessions.files_of(&id).leave_a_job_returning().await;
+        let entry = r.st.sessions.entry(&id).unwrap();
+        entry.shared.set_phase(phase);
+        let (alive, mut ended) = tokio::sync::oneshot::channel::<()>();
+        *entry.task.lock().unwrap() = Some(tauri::async_runtime::spawn(async move {
+            let _alive = alive;
+            std::future::pending::<()>().await;
+        }));
+        close_session(&r.st, &id).unwrap();
+        let soon = timeout(Duration::from_millis(500), &mut ended).await;
+        assert_eq!(soon.is_ok(), at_once, "{phase:?}");
+        drop(gate);
+        if !at_once {
+            assert!(timeout(WAIT, ended).await.unwrap().is_err());
+        }
+    }
 }
 
 #[tokio::test]

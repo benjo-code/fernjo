@@ -209,10 +209,12 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building fernjo")
         .run(|app, event| {
-            // The last point before the process ends: a tab closed just before, or a lost
-            // connection, may still be removing the temporary files of its transfers.
+            // The last point before the process ends, also for "Restart now": a tab closed just
+            // before, or a tab whose connection was lost, may still be removing the temporary
+            // files of its transfers. Closing every tab counts both, and this waits for them (at
+            // most a moment).
             if matches!(event, tauri::RunEvent::Exit) {
-                app.state::<AppState>().sessions.wait_for_cleanup();
+                app.state::<AppState>().sessions.close_all_and_wait();
             }
             // A quit that is not a window close asks like the window close does. An explicit
             // exit code is never intercepted. (Cmd+Q on macOS closes the window, `mac_menu`.)
@@ -277,8 +279,9 @@ pub(crate) fn ask_to_close(window: &tauri::Window, connected: usize, then: sessi
                 // an install confirmed after the download was replaced ends nothing
                 if confirmed && updater::commit_confirmed(then, &window.state::<AppState>().updater)
                 {
-                    // waits (at most a moment) for the transfers to remove temporary files
-                    window.state::<AppState>().sessions.close_all_and_wait();
+                    // never waits here: a close during such a wait would be let through. The
+                    // wait for transfers is at `RunEvent::Exit` and before an install.
+                    window.state::<AppState>().sessions.close_all();
                     sync_runner::finish_after_push(window.clone(), then);
                 }
             }

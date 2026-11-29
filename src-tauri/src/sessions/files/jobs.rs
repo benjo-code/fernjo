@@ -5,6 +5,9 @@
 //! remove its temporary files and say what it left behind. What ends it sooner against a server
 //! that stopped answering is the close of the SFTP channel (the end of the session does that).
 //!
+//! A job whose channel closes under it is ended as lost, also while it asks nothing of the
+//! server (an open question).
+//!
 //! Every change of a job is sent to the UI as a [`JobView`] on the session's channel, in the order
 //! of the changes; progress alone at most every [`PROGRESS_EVERY`] per job.
 
@@ -156,6 +159,8 @@ pub(super) struct Job {
     cancel: Cancel,
     /// The end of its session cancelled it, so it failed for that reason.
     cut_off: bool,
+    /// Its channel closed under it, so it was cancelled and failed as lost.
+    lost: bool,
     /// When it was last sent to the UI.
     sent: Instant,
 }
@@ -327,6 +332,7 @@ impl Files {
                 work: Some(work),
                 cancel: Cancel::default(),
                 cut_off: false,
+                lost: false,
                 sent: Instant::now(),
             };
             changed.push(job.view());
@@ -415,8 +421,32 @@ impl Files {
                 ending: Ending::Failed(SftpError::Lost),
                 report: Report::default(),
             });
+            #[cfg(test)]
+            let _held = self.returning.lock().await;
             self.finish_job(session, id, outcome);
         }
+    }
+
+    /// Leaves a job of an ended connection whose engine has not returned, as a hung file
+    /// operation would; it returns once the guard is dropped.
+    #[cfg(test)]
+    pub(crate) async fn leave_a_job_returning(
+        self: &Arc<Self>,
+    ) -> tokio::sync::OwnedMutexGuard<()> {
+        let gate = Arc::clone(&self.returning).lock_owned().await;
+        let session = self.state().session;
+        let targets = Vec::new();
+        self.enqueue(session, Work::Delete { targets }).unwrap();
+        while self
+            .state()
+            .jobs
+            .iter()
+            .any(|job| job.state == JobState::Waiting)
+        {
+            tokio::task::yield_now().await;
+        }
+        self.session_ended();
+        gate
     }
 
     fn next_job(&self, session: u64) -> Option<(u64, Work, Cancel)> {
@@ -442,24 +472,49 @@ impl Files {
         })
     }
 
+    /// The channel of a running job closed. Its engine may be waiting for an answer, so nothing
+    /// else would notice: it is cancelled, and [`Files::finish_job`] records it as lost. A job
+    /// that is cancelled already keeps its reason.
+    fn channel_closed(&self, id: u64) {
+        self.change(|state, changed| {
+            let running = state
+                .job(id)
+                .filter(|job| job.state == JobState::Running && !job.cancel.is_cancelled());
+            if let Some(job) = running {
+                job.lost = true;
+                job.cancel.cancel();
+                if job.question.take().is_some() {
+                    changed.push(job.view());
+                }
+            }
+        });
+    }
+
     /// Records how a job ended. A lost channel ends every waiting job with it.
     fn finish_job(&self, session: u64, id: u64, outcome: Outcome) {
         self.change(|state, changed| {
-            let lost = match outcome.ending {
+            let ending = match outcome.ending {
+                // cancelled only because its channel was gone
+                Ending::Cancelled if state.job(id).is_some_and(|job| job.lost) => {
+                    Ending::Failed(SftpError::Lost)
+                }
+                ending => ending,
+            };
+            let lost = match ending {
                 Ending::Failed(error) if error.is_lost() && !state.ended(session) => Some(error),
                 _ => None,
             };
             // When the session is ending, that is why the channel is gone.
-            let ending = lost.is_some() && state.ending();
+            let session_ending = lost.is_some() && state.ending();
             let lost = lost.map(|error| {
-                if ending {
+                if session_ending {
                     SftpError::SessionEnded
                 } else {
                     error
                 }
             });
             if let Some(job) = state.job(id) {
-                let (end, error) = match outcome.ending {
+                let (end, error) = match ending {
                     Ending::Done => (JobState::Done, None),
                     _ if job.cut_off => (JobState::Failed, Some(SftpError::SessionEnded)),
                     Ending::Cancelled => (JobState::Cancelled, None),
@@ -469,7 +524,7 @@ impl Files {
                 changed.push(job.finish(end, error));
             }
             if let Some(error) = lost {
-                state.cut_off |= ending;
+                state.cut_off |= session_ending;
                 for job in &mut state.jobs {
                     if job.session == session && job.state == JobState::Waiting {
                         changed.push(job.finish(JobState::Failed, Some(error)));
@@ -536,10 +591,24 @@ async fn perform(session: u64, work: Work, hooks: Hooks) -> Outcome {
             Err(error) => return ended(Ending::Failed(error)),
         },
     };
-    match work {
-        Work::Download { sources, target } => download(&client, &sources, &target, &hooks).await,
-        Work::Upload { folder, sources } => upload(&client, &sources, &folder, &hooks).await,
-        Work::Delete { targets } => delete(&client, &targets, &hooks).await,
+    let engine = async {
+        match work {
+            Work::Download { sources, target } => {
+                download(&client, &sources, &target, &hooks).await
+            }
+            Work::Upload { folder, sources } => upload(&client, &sources, &folder, &hooks).await,
+            Work::Delete { targets } => delete(&client, &targets, &hooks).await,
+        }
+    };
+    tokio::pin!(engine);
+    tokio::select! {
+        biased;
+        outcome = &mut engine => outcome,
+        () = client.closed() => {
+            hooks.files.channel_closed(hooks.job);
+            // never dropped: it removes its temporary files and says what it left
+            engine.await
+        }
     }
 }
 

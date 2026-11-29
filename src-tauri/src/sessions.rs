@@ -104,8 +104,9 @@
 //! stopped. A shell that exits while a job is unfinished (or after one failed because the session
 //! was ending) is not a clean end: `endedCleanly` is `false`. **A closed tab** is silent at once;
 //! with unfinished jobs the rest of its shutdown waits until they ended, at most [`CLEANUP_WAIT`],
-//! so that they can remove their temporary files. Quit, restart and update install wait for that
-//! (`close_all_and_wait`, and `wait_for_cleanup` when the app exits).
+//! so that they can remove their temporary files. Quit and restart wait for that when the app
+//! exits (`close_all_and_wait`, which also covers a disconnected tab with a job still returning),
+//! an update install right before it replaces the files (`wait_for_cleanup`, after `close_all`).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -1138,8 +1139,8 @@ impl SessionManager {
         }
     }
 
-    /// [`SessionManager::close_all`] for an app that is about to end (quit, restart, update
-    /// install): blocks until the transfers cleaned up, at most [`CLEANUP_WAIT`].
+    /// [`SessionManager::close_all`] for an app that is about to exit (quit, restart): blocks
+    /// until the transfers cleaned up, at most [`CLEANUP_WAIT`].
     pub(crate) fn close_all_and_wait(&self) {
         self.close_all();
         self.wait_for_cleanup();
@@ -1275,6 +1276,11 @@ fn shut_down(entry: Arc<Entry>, cleanups: &Arc<Cleanups>) {
     if let Ok(_ops) = entry.shared.ops.lock() {
         entry.shared.closed.store(true, Ordering::SeqCst);
     }
+    // A job that is left over from the connection before must not keep a connect attempt alive,
+    // which would go on to log in.
+    if !matches!(entry.shared.phase(), Ok(Phase::Connected)) {
+        abort_task(&entry);
+    }
     if !entry.shared.files.has_unfinished() {
         end_session(&entry);
         return;
@@ -1297,6 +1303,11 @@ fn end_session(entry: &Entry) {
     {
         let _ = tx.send(Op::Close);
     }
+    abort_task(entry);
+}
+
+/// Aborts the connect task, when it is still there.
+fn abort_task(entry: &Entry) {
     if let Ok(mut task) = entry.task.lock()
         && let Some(handle) = task.take()
     {

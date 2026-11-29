@@ -563,10 +563,6 @@ async fn a_lost_channel_keeps_the_listing_until_a_new_one_is_open() {
 const LOST: &str = "The file connection to the server was lost; try again to open a new one.";
 const ENDED: &str = "The session has ended; reconnect the tab to work with files again.";
 
-fn remote(path: &str) -> RemotePath {
-    RemotePath::new(path.as_bytes().to_vec()).unwrap()
-}
-
 /// The names of the files in `folder`, sorted.
 fn local_names(folder: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(folder)
@@ -590,6 +586,14 @@ fn remote_part(control: &Control) -> bool {
         .any(|path| path.ends_with(b".fernjo-part"))
 }
 
+/// Waits until an upload's temporary file is there and its first write has reached a server that
+/// stalls on it. The server says nothing then, so after the file this can only give the write
+/// time; a cancel that came before it would find a server that still answers.
+async fn stalled_write(control: &Control) {
+    until(|| remote_part(control)).await;
+    sleep(Duration::from_millis(200)).await;
+}
+
 /// A local file of `len` zero bytes (sparse where the file system can).
 fn local_file(folder: &Path, name: &str, len: u64) -> PathBuf {
     let path = folder.join(name);
@@ -603,19 +607,33 @@ fn delete_nothing() -> Work {
     }
 }
 
+/// What a dialog that answers at once brings.
+async fn picked<T>(chosen: T) -> Result<Option<T>, CommandError> {
+    Ok(Some(chosen))
+}
+
+/// A dialog that must not be opened.
+async fn unopened<T>() -> Result<Option<T>, CommandError> {
+    panic!("the dialog was opened")
+}
+
 impl Rig {
-    fn download(&self, source: &str, target: &Path) -> u64 {
-        sftp_download_to(
-            &self.st,
-            &self.id,
-            vec![remote(source)],
-            target.to_path_buf(),
-        )
-        .unwrap()
+    /// Downloads the entry `name` of `view` into `target`, as chosen in the dialog.
+    async fn download(&self, view: &ListingView, name: &str, target: &Path) -> u64 {
+        let indices = vec![index(view, name)];
+        let target = picked(target.to_path_buf());
+        sftp_download_to(&self.st, &self.id, view.listing, indices, target)
+            .await
+            .unwrap()
+            .expect("a job")
     }
 
-    fn upload(&self, source: PathBuf) -> u64 {
-        sftp_upload_paths(&self.st, &self.id, remote(HOME), vec![source]).unwrap()
+    /// Uploads `source` into the folder of `view`, as chosen in the dialog.
+    async fn upload(&self, view: &ListingView, source: PathBuf) -> u64 {
+        sftp_upload_paths(&self.st, &self.id, view.listing, picked(vec![source]))
+            .await
+            .unwrap()
+            .expect("a job")
     }
 
     /// Deletes the entry `name` of `view`.
@@ -635,9 +653,10 @@ async fn a_download_reports_its_progress_and_result() {
         .generated("/home/user/big", LEN)
         .behaviour(Behaviour::ShortReads(1024));
     let mut r = rig(fake).await;
+    let home = r.open().await;
     let target = tempfile::tempdir().unwrap();
     let started = Instant::now();
-    let id = r.download("/home/user/big", target.path());
+    let id = r.download(&home, "big", target.path()).await;
     let done = r.events.job(id, "done").await;
     let took = started.elapsed();
     assert_eq!(
@@ -661,8 +680,12 @@ async fn a_download_reports_its_progress_and_result() {
     assert_eq!(saved.len(), LEN);
 
     // what the report says reaches the UI once the job is finished
-    let sources = vec![remote("/home/user/to_file"), remote("/home/user/notes.txt")];
-    let id = sftp_download_to(&r.st, &r.id, sources, target.path().to_path_buf()).unwrap();
+    let indices = vec![index(&home, "to_file"), index(&home, "notes.txt")];
+    let into = picked(target.path().to_path_buf());
+    let id = sftp_download_to(&r.st, &r.id, home.listing, indices, into)
+        .await
+        .unwrap()
+        .unwrap();
     let done = r.events.job(id, "done").await;
     assert_eq!(done["label"], "Download 2 items");
     assert_eq!(done["report"].as_array().unwrap().len(), 1, "{done}");
@@ -687,8 +710,10 @@ async fn one_job_runs_at_a_time_and_101_waiting_is_refused() {
     assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
     assert_eq!(code(r.delete(&home, "notes.txt")), "too_many_jobs");
     // the dialog commands are refused before their dialog opens
-    let (files, session, _) = selection(&r.st, &r.id, home.listing, &[0]).unwrap();
-    assert_eq!(code(files.check_room(session)), "too_many_jobs");
+    let download = sftp_download_to(&r.st, &r.id, home.listing, vec![0], unopened());
+    assert_eq!(code(download.await), "too_many_jobs");
+    let upload = sftp_upload_paths(&r.st, &r.id, home.listing, unopened());
+    assert_eq!(code(upload.await), "too_many_jobs");
     r.events.job(ids[100], "waiting").await;
     for job in &r.events.seen {
         assert!(job["id"] == first || job["state"] == "waiting", "{job}");
@@ -700,9 +725,10 @@ async fn one_job_runs_at_a_time_and_101_waiting_is_refused() {
 
 /// A download of `notes.txt` into a folder that has one, up to its question.
 async fn asking(r: &mut Rig) -> (tempfile::TempDir, u64, u64) {
+    let home = r.open().await;
     let target = tempfile::tempdir().unwrap();
     std::fs::write(target.path().join("notes.txt"), "mine").unwrap();
-    let id = r.download("/home/user/notes.txt", target.path());
+    let id = r.download(&home, "notes.txt", target.path()).await;
     let asked = r.events.question(id).await;
     assert_eq!(asked["state"], "running");
     let question = asked["question"]["id"].as_u64().unwrap();
@@ -741,7 +767,8 @@ async fn an_overwrite_question_waits_for_the_answer() {
     );
 
     // the next question has an id of its own
-    let id = r.download("/home/user/notes.txt", target.path());
+    let home = r.open().await;
+    let id = r.download(&home, "notes.txt", target.path()).await;
     let next = r.events.question(id).await["question"]["id"]
         .as_u64()
         .unwrap();
@@ -774,7 +801,8 @@ fn overwrite_answers_and_upload_kinds_have_the_documented_wire_shapes() {
 async fn cancel_ends_a_job_even_while_it_asks() {
     let mut r = rig(tree()).await;
     let (target, id, question) = asking(&mut r).await;
-    let waiting = r.download("/home/user/docs", target.path());
+    let home = r.open().await;
+    let waiting = r.download(&home, "docs", target.path()).await;
     r.events.job(waiting, "waiting").await;
     // a waiting job is cancelled at once and never runs
     sftp_cancel(&r.st, &r.id, waiting).unwrap();
@@ -797,6 +825,27 @@ async fn cancel_ends_a_job_even_while_it_asks() {
     let (_target, id, question) = asking(&mut r).await;
     sftp_answer(&r.st, &r.id, id, question, OverwriteAnswer::Cancel).unwrap();
     r.events.job(id, "cancelled").await;
+}
+
+/// Nothing is asked of the server while a question is open, so only the channel itself can tell.
+#[tokio::test]
+async fn a_channel_lost_while_a_question_is_open_ends_every_job() {
+    let mut r = rig(tree()).await;
+    let (target, id, question) = asking(&mut r).await;
+    let home = r.open().await;
+    let waiting = r.download(&home, "docs", target.path()).await;
+    r.events.job(waiting, "waiting").await;
+    r.control.cut();
+    for job in [id, waiting] {
+        let failed = r.events.job(job, "failed").await;
+        assert_eq!(failed["error"], LOST);
+        assert_eq!(failed["question"], Value::Null);
+    }
+    assert!(!r.events.states(id).contains(&"cancelled"));
+    let late = sftp_answer(&r.st, &r.id, id, question, OverwriteAnswer::Replace);
+    assert_eq!(code(late), "not_found");
+    assert_eq!(local_names(target.path()), ["notes.txt"]);
+    assert!(!r.files().has_unfinished());
 }
 
 #[tokio::test]
@@ -829,7 +878,7 @@ async fn clear_finished_removes_only_finished_jobs() {
     let mut r = rig(tree().behaviour(Behaviour::Stall(Op::Remove))).await;
     let home = r.open().await;
     let target = tempfile::tempdir().unwrap();
-    let done = r.download("/home/user/notes.txt", target.path());
+    let done = r.download(&home, "notes.txt", target.path()).await;
     r.events.job(done, "done").await;
     let running = r.delete(&home, "notes.txt").unwrap();
     let waiting = r.delete(&home, "docs").unwrap();
@@ -973,8 +1022,9 @@ async fn a_job_lost_to_an_ending_session_makes_the_end_unclean() {
 async fn closing_a_tab_ends_a_read_while_a_transfer_cleans_up() {
     // neither the upload's clean-up nor the read is ever answered
     let r = rig(tree().behaviour(Behaviour::StallWriteAt(0))).await;
-    r.upload(local_file(r.dir.path(), "up", 1024));
-    until(|| remote_part(&r.control)).await;
+    let home = r.open().await;
+    r.upload(&home, local_file(r.dir.path(), "up", 1024)).await;
+    stalled_write(&r.control).await;
     let started = Instant::now();
     let (read, ()) = bounded(async {
         tokio::join!(r.go(NavTarget::Refresh {}), async {
@@ -997,8 +1047,9 @@ async fn closing_a_tab_removes_the_temporary_file() {
         .generated("/home/user/big", 1024 * 1024)
         .behaviour(Behaviour::StallReadAt(64 * 1024));
     let r = rig(fake).await;
+    let home = r.open().await;
     let target = tempfile::tempdir().unwrap();
-    r.download("/home/user/big", target.path());
+    r.download(&home, "big", target.path()).await;
     until(|| local_part(target.path())).await;
     r.st.sessions.close(&r.id).unwrap();
     timeout(Duration::from_secs(2), until(|| !local_part(target.path())))
@@ -1008,8 +1059,9 @@ async fn closing_a_tab_removes_the_temporary_file() {
 
     // an upload under way: the server is told to remove its temporary file
     let mut r = rig(tree().behaviour(Behaviour::CountWrites)).await;
+    let home = r.open().await;
     let source = local_file(r.dir.path(), "up", 256 * 1024 * 1024);
-    let id = r.upload(source);
+    let id = r.upload(&home, source).await;
     until(|| r.control.written_bytes() > 0).await;
     assert!(remote_part(&r.control));
     let files = r.files();
@@ -1041,8 +1093,9 @@ async fn close_all_and_wait_waits_for_the_clean_up() {
         .behaviour(Behaviour::CountWrites)
         .behaviour(Behaviour::SlowRemove(Duration::from_millis(300)));
     let r = rig(fake).await;
+    let home = r.open().await;
     let source = local_file(r.dir.path(), "up", 256 * 1024 * 1024);
-    r.upload(source);
+    r.upload(&home, source).await;
     until(|| r.control.written_bytes() > 0).await;
     let files = r.files();
     // closed just before the app quits
@@ -1058,9 +1111,10 @@ async fn close_all_and_wait_waits_for_the_clean_up() {
 async fn close_all_and_wait_is_bounded() {
     // the server never answers a write, nor anything after it
     let r = rig(tree().behaviour(Behaviour::StallWriteAt(0))).await;
+    let home = r.open().await;
     let source = local_file(r.dir.path(), "up", 1024 * 1024);
-    r.upload(source);
-    until(|| remote_part(&r.control)).await;
+    r.upload(&home, source).await;
+    stalled_write(&r.control).await;
     let files = r.files();
     let started = Instant::now();
     r.st.sessions.close_all_and_wait();
@@ -1077,26 +1131,106 @@ async fn close_all_and_wait_is_bounded() {
 }
 
 #[tokio::test]
+async fn a_cancelled_dialog_starts_nothing() {
+    let mut r = rig(tree()).await;
+    let home = r.open().await;
+    let last = || r.st.last_download_dir.lock().unwrap().clone();
+    let nothing = async { Ok(None) };
+    let download = sftp_download_to(&r.st, &r.id, home.listing, vec![0], nothing);
+    assert_eq!(download.await.unwrap(), None);
+    for chosen in [None, Some(Vec::new())] {
+        let dialog = async { Ok(chosen) };
+        let upload = sftp_upload_paths(&r.st, &r.id, home.listing, dialog);
+        assert_eq!(upload.await.unwrap(), None);
+    }
+    assert_eq!(last(), None);
+    assert!(!r.files().has_unfinished());
+    assert!(r.events.rx.try_recv().is_err());
+
+    // a chosen folder is where the next dialog starts
+    let target = tempfile::tempdir().unwrap();
+    let id = r.download(&home, "notes.txt", target.path()).await;
+    assert_eq!(last().as_deref(), Some(target.path()));
+    r.events.job(id, "done").await;
+}
+
+#[tokio::test]
+async fn a_refused_request_never_opens_the_dialog() {
+    let r = rig(tree()).await;
+    let home = r.open().await;
+    let past = vec![home.entries.len()];
+    for (listing, indices) in [
+        (home.listing + 1, vec![0]),
+        (home.listing, past),
+        (home.listing, Vec::new()),
+    ] {
+        let download = sftp_download_to(&r.st, &r.id, listing, indices, unopened());
+        assert_eq!(code(download.await), "listing_stale");
+    }
+    let upload = sftp_upload_paths(&r.st, &r.id, home.listing + 1, unopened());
+    assert_eq!(code(upload.await), "listing_stale");
+}
+
+/// The panel moves while a dialog is open, as when a finished job refreshes it: the job still
+/// goes where it was asked to.
+#[tokio::test]
+async fn a_job_keeps_what_the_panel_showed_before_the_dialog() {
+    let mut r = rig(tree()).await;
+    let home = r.open().await;
+    let source = local_file(r.dir.path(), "up", 3);
+    let (answer, dialog) = tokio::sync::oneshot::channel();
+    let upload = sftp_upload_paths(&r.st, &r.id, home.listing, async { Ok(dialog.await.ok()) });
+    tokio::pin!(upload);
+    assert!(
+        timeout(Duration::from_millis(50), &mut upload)
+            .await
+            .is_err()
+    );
+    let docs = r.enter(&home, "docs").await.unwrap();
+    assert!(docs.listing != home.listing);
+    answer.send(vec![source]).unwrap();
+    let id = bounded(upload).await.unwrap().unwrap();
+    r.events.job(id, "done").await;
+    assert!(r.control.exists("/home/user/up"));
+    assert!(!r.control.exists("/home/user/docs/up"));
+}
+
+#[tokio::test]
 async fn a_job_stays_with_the_session_it_was_chosen_in() {
     let r = rig(tree()).await;
     let home = r.open().await;
-    // what a dialog command holds while its dialog is open
-    let (files, session, paths) = selection(&r.st, &r.id, home.listing, &[0]).unwrap();
-    assert_eq!(paths, [remote("/home/user/docs")]);
-    let (_, _, folder) = shown_folder(&r.st, &r.id, home.listing).unwrap();
-    assert_eq!(folder, remote(HOME));
+    let files = r.files();
+    let session = files.session_number();
+    let source = local_file(r.dir.path(), "up", 3);
+    let target = tempfile::tempdir().unwrap();
+    let (upload_answer, upload_dialog) = tokio::sync::oneshot::channel();
+    let (download_answer, download_dialog) = tokio::sync::oneshot::channel();
+    let upload = sftp_upload_paths(&r.st, &r.id, home.listing, async {
+        Ok(upload_dialog.await.ok())
+    });
+    let download = sftp_download_to(&r.st, &r.id, home.listing, vec![0], async {
+        Ok(download_dialog.await.ok())
+    });
+    tokio::pin!(upload, download);
+    let soon = Duration::from_millis(50);
+    assert!(timeout(soon, &mut upload).await.is_err());
+    assert!(timeout(soon, &mut download).await.is_err());
+
+    // the tab disconnects and connects again while the dialogs are open
     files.session_ended();
     assert_eq!(
         code(files.enqueue(session, delete_nothing())),
         "sftp_session_ended"
     );
-    // the tab reconnected meanwhile: the old choice never reaches the new connection
     let control = attach(&r.st, &r.id, tree()).await;
-    assert_eq!(
-        code(files.enqueue(session, Work::Delete { targets: paths })),
-        "sftp_session_ended"
-    );
+    upload_answer.send(vec![source]).unwrap();
+    download_answer.send(target.path().to_path_buf()).unwrap();
+    // the old choice never reaches the new connection
+    assert_eq!(code(bounded(upload).await), "sftp_session_ended");
+    assert_eq!(code(bounded(download).await), "sftp_session_ended");
+    assert!(!files.has_unfinished());
     assert!(control.changes().is_empty());
+    assert!(local_names(target.path()).is_empty());
 }
 
 #[tokio::test]
@@ -1109,14 +1243,10 @@ async fn without_a_shell_no_job_starts() {
         ("nope", "not_found"),
     ] {
         assert_eq!(code(sftp_delete(&st, id, 1, vec![0])), expected);
-        assert_eq!(
-            code(sftp_download_to(&st, id, vec![remote("/a")], "x".into())),
-            expected
-        );
-        assert_eq!(
-            code(sftp_upload_paths(&st, id, remote("/a"), vec!["x".into()])),
-            expected
-        );
+        let download = sftp_download_to(&st, id, 1, vec![0], unopened());
+        assert_eq!(code(download.await), expected);
+        let upload = sftp_upload_paths(&st, id, 1, unopened());
+        assert_eq!(code(upload.await), expected);
     }
     // jobs can be answered, cancelled and cleared without a shell
     assert_eq!(code(sftp_cancel(&st, &id, 1)), "not_found");

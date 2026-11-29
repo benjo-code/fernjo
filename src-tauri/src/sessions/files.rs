@@ -128,6 +128,9 @@ pub(crate) struct Files {
     newest: watch::Sender<u64>,
     /// Jobs whose engine has not returned. Written only while `state` is locked.
     running: watch::Sender<usize>,
+    /// A test holds it to keep an engine that returned from being recorded.
+    #[cfg(test)]
+    returning: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Files {
@@ -139,6 +142,8 @@ impl Files {
             opening: tokio::sync::Mutex::default(),
             newest: watch::Sender::new(0),
             running: watch::Sender::new(0),
+            #[cfg(test)]
+            returning: Arc::default(),
         }
     }
 

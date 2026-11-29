@@ -1858,8 +1858,21 @@ mod tests {
         out
     }
 
-    fn remote(path: &str) -> fernjo_ssh::sftp::RemotePath {
-        fernjo_ssh::sftp::RemotePath::new(path.as_bytes().to_vec()).unwrap()
+    /// Downloads `notes.txt` of a file panel session into `target`, as chosen in the dialog.
+    fn download_notes(
+        st: &AppState,
+        id: &str,
+        target: &std::path::Path,
+    ) -> Result<Option<u64>, CommandError> {
+        let open = block_on(crate::sftp_commands::sftp_open(st, id)).unwrap();
+        let notes = open.entries.iter().position(|e| e.name == "notes.txt");
+        block_on(crate::sftp_commands::sftp_download_to(
+            st,
+            id,
+            open.listing,
+            vec![notes.expect("notes.txt")],
+            async { Ok(Some(target.to_path_buf())) },
+        ))
     }
 
     type Call = Box<dyn Fn(&World) -> String>;
@@ -2163,13 +2176,8 @@ mod tests {
                 use crate::sftp_commands::tests::{guard_events, guard_session_with_events};
                 let (id, events) = guard_session_with_events(&w.st);
                 let target = tempfile::tempdir().unwrap();
-                let r = crate::sftp_commands::sftp_download_to(
-                    &w.st,
-                    &id,
-                    vec![remote("/home/user/notes.txt")],
-                    target.path().to_path_buf(),
-                );
-                assert!(r.is_ok(), "{r:?}");
+                let r = download_notes(&w.st, &id, target.path());
+                assert!(matches!(r, Ok(Some(_))), "{r:?}");
                 let seen = guard_events(&w.st, &id, &events);
                 assert!(target.path().join("notes.txt").exists(), "{seen}");
                 format!("{}{seen}", j(r))
@@ -2179,13 +2187,14 @@ mod tests {
                 let (id, events) = guard_session_with_events(&w.st);
                 let source = w._dir.path().join("table-upload");
                 fs::write(&source, "x").unwrap();
-                let r = crate::sftp_commands::sftp_upload_paths(
+                let open = block_on(crate::sftp_commands::sftp_open(&w.st, &id)).unwrap();
+                let r = block_on(crate::sftp_commands::sftp_upload_paths(
                     &w.st,
                     &id,
-                    remote("/home/user"),
-                    vec![source],
-                );
-                assert!(r.is_ok(), "{r:?}");
+                    open.listing,
+                    async { Ok(Some(vec![source])) },
+                ));
+                assert!(matches!(r, Ok(Some(_))), "{r:?}");
                 format!("{}{}", j(r), guard_events(&w.st, &id, &events))
             }),
             entry("sftp_cancel", |w| {
@@ -2203,13 +2212,7 @@ mod tests {
                 let (id, events) = guard_session_with_events(&w.st);
                 let target = tempfile::tempdir().unwrap();
                 fs::write(target.path().join("notes.txt"), "mine").unwrap();
-                let job = crate::sftp_commands::sftp_download_to(
-                    &w.st,
-                    &id,
-                    vec![remote("/home/user/notes.txt")],
-                    target.path().to_path_buf(),
-                )
-                .unwrap();
+                let job = download_notes(&w.st, &id, target.path()).unwrap().unwrap();
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
                 while !dump(&events).contains("\"question\":{") {
                     assert!(std::time::Instant::now() < deadline, "no question");

@@ -28,8 +28,9 @@
 //! The newest command wins: each of them cancels the read of an older one, which answers
 //! `cancelled`. A change that was asked for is made even when a newer command overtakes it (it
 //! then answers `cancelled` instead of the listing). A read (`sftp_open`, `sftp_navigate`) that
-//! is overtaken while the channel is still being opened answers `cancelled` at once. A command
-//! that fails keeps the listing shown before.
+//! is overtaken while it waits for another command to open the channel answers `cancelled` at
+//! once; the read that is opening it finishes the open, for the newer command, and then answers
+//! `cancelled`. A command that fails keeps the listing shown before.
 //!
 //! Errors: `not_found` and `session_not_connected` (no running shell, also every RDP tab) for the
 //! session, `listing_stale` for an id that is no longer current or an index outside it, and the
@@ -75,9 +76,12 @@
 //! `sftp_session_ended` and nothing is transferred. The other three also work on a disconnected
 //! tab; an unknown job, or a question that is not open any more, is `not_found`.
 //!
-//! No command takes a local path: the dialogs run here, and `sftp_download_to` and
-//! `sftp_upload_paths` (for the tests and their guards) are not commands.
+//! No command takes a local path: the dialogs run here. What follows them is in
+//! [`sftp_download_to`] and [`sftp_upload_paths`], which take what a dialog (or a drop) brings
+//! and are not commands. They keep what the panel showed before the dialog: a panel that moved
+//! on meanwhile does not change where a job goes.
 
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -404,14 +408,6 @@ fn shown_folder(
     Ok((files, session, folder))
 }
 
-/// The panel of a connected session and the number of its connection.
-#[cfg(test)]
-fn connected(state: &AppState, id: &str) -> Result<(Arc<Files>, u64), CommandError> {
-    let files = state.sessions.files(id)?;
-    let (session, ()) = files.look(|_| Ok(()))?;
-    Ok((files, session))
-}
-
 /// Deletes entries of the shown listing, as a job.
 ///
 /// # Errors
@@ -426,36 +422,60 @@ pub fn sftp_delete(
     files.enqueue(session, Work::Delete { targets })
 }
 
-/// Downloads `sources` into the local folder `target`, as a job. Not a command: only the dialog
-/// of [`handlers::sftp_download`] chooses a local folder.
+/// Downloads entries of `listing` into the local folder `target` brings, as a job: all that
+/// [`handlers::sftp_download`] does around its dialog. Everything that can refuse does so before
+/// `target` is asked; the job is bound to the entries and the connection of that moment, and the
+/// folder becomes the one the next dialog starts in. `None` when `target` brings none (the
+/// dialog was cancelled). Not a command: only Rust names local folders.
 ///
 /// # Errors
-/// `too_many_jobs`; see the module documentation.
-#[cfg(test)]
-pub fn sftp_download_to(
+/// `listing_stale` (also for no entry at all), `too_many_jobs`, `sftp_session_ended` and what
+/// `target` answers; see the module documentation.
+pub async fn sftp_download_to(
     state: &AppState,
     id: &str,
-    sources: Vec<RemotePath>,
-    target: PathBuf,
-) -> Result<u64, CommandError> {
-    let (files, session) = connected(state, id)?;
-    files.enqueue(session, Work::Download { sources, target })
+    listing: u64,
+    indices: Vec<usize>,
+    target: impl Future<Output = Result<Option<PathBuf>, CommandError>>,
+) -> Result<Option<u64>, CommandError> {
+    let (files, session, sources) = selection(state, id, listing, &indices)?;
+    files.check_room(session)?;
+    let Some(target) = target.await? else {
+        return Ok(None);
+    };
+    *state
+        .last_download_dir
+        .lock()
+        .map_err(|_| CommandError::internal())? = Some(target.clone());
+    // on the connection the entries were chosen on, or not at all
+    files
+        .enqueue(session, Work::Download { sources, target })
+        .map(Some)
 }
 
-/// Uploads the local `sources` into the remote `folder`, as a job. Not a command: only a dialog
-/// or a drop names local files.
+/// Uploads what `sources` brings into the folder of `listing`, as a job: all that
+/// [`handlers::sftp_upload`] does around its dialog, and what a drop does. Everything that can
+/// refuse does so before `sources` is asked (so a refused drop is not used up); the job is bound
+/// to the folder and the connection of that moment. `None` when `sources` brings none. Not a
+/// command: only a dialog or a drop names local files.
 ///
 /// # Errors
-/// `too_many_jobs`; see the module documentation.
-#[cfg(test)]
-pub fn sftp_upload_paths(
+/// `listing_stale`, `too_many_jobs`, `sftp_session_ended` and what `sources` answers; see the
+/// module documentation.
+pub async fn sftp_upload_paths(
     state: &AppState,
     id: &str,
-    folder: RemotePath,
-    sources: Vec<PathBuf>,
-) -> Result<u64, CommandError> {
-    let (files, session) = connected(state, id)?;
-    files.enqueue(session, Work::Upload { folder, sources })
+    listing: u64,
+    sources: impl Future<Output = Result<Option<Vec<PathBuf>>, CommandError>>,
+) -> Result<Option<u64>, CommandError> {
+    let (files, session, folder) = shown_folder(state, id, listing)?;
+    files.check_room(session)?;
+    match sources.await? {
+        Some(sources) if !sources.is_empty() => files
+            .enqueue(session, Work::Upload { folder, sources })
+            .map(Some),
+        _ => Ok(None),
+    }
 }
 
 /// Cancels a job.
@@ -581,33 +601,24 @@ pub mod handlers {
         indices: Vec<usize>,
     ) -> Result<Option<u64>, CommandError> {
         let state = app.state::<AppState>();
-        // everything that can refuse does so before the dialog
-        let (files, session, sources) = selection(&state, &id, listing, &indices)?;
-        files.check_room(session)?;
         let last = state
             .last_download_dir
             .lock()
             .map_err(|_| CommandError::internal())?
             .clone();
-        let picked = pick(&app, move |app| {
-            let mut dialog = app.dialog().file();
-            if let Some(last) = last {
-                dialog = dialog.set_directory(last);
-            }
-            dialog.blocking_pick_folder().map(|folder| vec![folder])
-        })
-        .await?;
-        let Some(target) = picked.and_then(|paths| paths.into_iter().next()) else {
-            return Ok(None);
+        // opened only when it is awaited, after everything that can refuse
+        let dialog = async {
+            let picked = pick(&app, move |app| {
+                let mut dialog = app.dialog().file();
+                if let Some(last) = last {
+                    dialog = dialog.set_directory(last);
+                }
+                dialog.blocking_pick_folder().map(|folder| vec![folder])
+            })
+            .await?;
+            Ok(picked.and_then(|paths| paths.into_iter().next()))
         };
-        *state
-            .last_download_dir
-            .lock()
-            .map_err(|_| CommandError::internal())? = Some(target.clone());
-        // on the connection the entries were chosen on, or not at all
-        files
-            .enqueue(session, Work::Download { sources, target })
-            .map(Some)
+        super::sftp_download_to(&state, &id, listing, indices, dialog).await
     }
 
     /// The target is the folder the panel showed when the action started.
@@ -619,22 +630,14 @@ pub mod handlers {
         kind: UploadKind,
     ) -> Result<Option<u64>, CommandError> {
         let state = app.state::<AppState>();
-        let (files, session, folder) = shown_folder(&state, &id, listing)?;
-        files.check_room(session)?;
-        let picked = pick(&app, move |app| {
+        let dialog = pick(&app, move |app| {
             let dialog = app.dialog().file();
             match kind {
                 UploadKind::Files => dialog.blocking_pick_files(),
                 UploadKind::Folder => dialog.blocking_pick_folder().map(|folder| vec![folder]),
             }
-        })
-        .await?;
-        match picked {
-            Some(sources) if !sources.is_empty() => files
-                .enqueue(session, Work::Upload { folder, sources })
-                .map(Some),
-            _ => Ok(None),
-        }
+        });
+        super::sftp_upload_paths(&state, &id, listing, dialog).await
     }
 
     #[tauri::command]
