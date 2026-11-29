@@ -39,6 +39,12 @@ pub enum Subsystem {
     Refuses,
     /// Never answers the request.
     Silent,
+    /// Accepts it and ends the channel at once, before any greeting.
+    Ends,
+    /// Accepts it, prints text that is no greeting (as a shell startup file may) and stays open.
+    Chatters,
+    /// Accepts it and never greets.
+    Mute,
 }
 
 pub struct Options {
@@ -191,6 +197,15 @@ impl server::Handler for Server {
             }
             Subsystem::Refuses => session.channel_failure(channel),
             Subsystem::Silent => Ok(()),
+            Subsystem::Ends => {
+                session.channel_success(channel)?;
+                session.eof(channel)
+            }
+            Subsystem::Chatters => {
+                session.channel_success(channel)?;
+                session.data(channel, b"Welcome to the box!\n".to_vec())
+            }
+            Subsystem::Mute => session.channel_success(channel),
         }
     }
 

@@ -52,10 +52,16 @@ impl std::fmt::Debug for SftpOpener {
 }
 
 impl SftpOpener {
-    /// Opens a session channel with subsystem `sftp`, both steps bounded by the connect timeout.
+    /// Opens a session channel with subsystem `sftp`, both steps bounded by the connect timeout,
+    /// and greets the server. A server that offers no file access answers
+    /// [`SftpError::Unavailable`], whether it refuses the subsystem or ends the channel (or sends
+    /// something else) instead of the greeting.
     ///
     /// The channel can only open while the session's output is taken: do not await this where the
-    /// events of [`Session::connect`](crate::Session::connect) are received.
+    /// events of [`Session::connect`](crate::Session::connect) are received. The future must be
+    /// awaited to completion or dropped: one that is kept but no longer polled may leave a channel
+    /// that nobody reads, and such a channel stalls the whole connection, the terminal included
+    /// (see the module documentation).
     pub async fn open(&self, options: SftpOptions) -> Result<SftpClient, SftpError> {
         if self.session_ending() {
             return Err(SftpError::SessionEnded);
@@ -105,7 +111,14 @@ impl SftpOpener {
             options.delivery_timeout,
         ));
         // Bounded by the request timeout. A client that fails here is dropped, which ends `copy`.
-        client.greet().await?;
+        // A server that took the subsystem and then ends the channel (no `sftp-server` program),
+        // or sends something that is no greeting (a shell startup file that prints), offers no
+        // file access: "lost" would invite the user to try the same again. A slow greeting stays a
+        // timeout, and `open` tells the end of the session.
+        client.greet().await.map_err(|error| match error {
+            SftpError::Lost => SftpError::Unavailable,
+            error => error,
+        })?;
         Ok(client)
     }
 }

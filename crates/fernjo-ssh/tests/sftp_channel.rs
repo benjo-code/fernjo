@@ -40,6 +40,47 @@ async fn a_refused_subsystem_is_unavailable() {
     eventually("the channel is closed", || closed_channels(&running) == 1).await;
 }
 
+/// A server without an `sftp-server` program takes the subsystem and then ends the channel, and a
+/// shell startup file that prints puts text where the greeting belongs: neither offers file access,
+/// which is not the same as a connection that was lost.
+#[tokio::test]
+async fn a_channel_without_a_greeting_is_unavailable() {
+    for subsystem in [Subsystem::Ends, Subsystem::Chatters] {
+        let mut running = connect(Options {
+            subsystem,
+            ..Options::default()
+        })
+        .await;
+        let error = open(&running.session.sftp_opener()).await.unwrap_err();
+        assert_eq!(error, SftpError::Unavailable);
+        eventually("the channel is closed", || closed_channels(&running) == 1).await;
+        assert!(!running.session.sftp_opener().session_ending());
+        echo(&mut running, "after").await;
+    }
+}
+
+/// A server that is only slow to greet is not taken for one without file access.
+#[tokio::test]
+async fn an_unanswered_greeting_times_out() {
+    let mut running = connect(Options {
+        subsystem: Subsystem::Mute,
+        ..Options::default()
+    })
+    .await;
+    let options = SftpOptions {
+        request_timeout: Duration::from_secs(1),
+        ..SftpOptions::default()
+    };
+    let opener = running.session.sftp_opener();
+    let error = timeout(WAIT, opener.open(options))
+        .await
+        .expect("open neither succeeded nor failed")
+        .unwrap_err();
+    assert_eq!(error, SftpError::TimedOut);
+    eventually("the channel is closed", || closed_channels(&running) == 1).await;
+    echo(&mut running, "after").await;
+}
+
 /// Opening a channel must not wait for the shell's output to be taken, and must not stop it from
 /// being taken: first nobody takes the output (flow control holds it back), then it drains.
 #[tokio::test]
@@ -106,26 +147,29 @@ async fn ending_the_session_frees_the_client() {
     assert_eq!(error.code(), "sftp_session_ended");
 }
 
-/// An open that waits for the server is released by the end of the session, not by its timeout.
+/// An open that waits for the server, for the subsystem or for the greeting, is released by the end
+/// of the session, not by its timeout.
 #[tokio::test]
 async fn ending_the_session_releases_a_waiting_open() {
-    let running = connect(Options {
-        subsystem: Subsystem::Silent,
-        connect_timeout: Duration::from_secs(60),
-        ..Options::default()
-    })
-    .await;
-    let opener = running.session.sftp_opener();
-    let opening = tokio::spawn(async move { opener.open(SftpOptions::default()).await });
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(!opening.is_finished());
-    running.session.close();
-    let error = timeout(WAIT, opening)
-        .await
-        .expect("the open still waits")
-        .unwrap()
-        .unwrap_err();
-    assert_eq!(error, SftpError::SessionEnded);
+    for subsystem in [Subsystem::Silent, Subsystem::Mute] {
+        let running = connect(Options {
+            subsystem,
+            connect_timeout: Duration::from_secs(60),
+            ..Options::default()
+        })
+        .await;
+        let opener = running.session.sftp_opener();
+        let opening = tokio::spawn(async move { opener.open(SftpOptions::default()).await });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!opening.is_finished());
+        running.session.close();
+        let error = timeout(WAIT, opening)
+            .await
+            .expect("the open still waits")
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error, SftpError::SessionEnded);
+    }
 }
 
 #[tokio::test]
