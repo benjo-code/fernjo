@@ -988,6 +988,8 @@ async fn a_folder_swapped_during_a_question_gets_nothing_later_either() {
         assert_eq!(hooks.hooks.questions().len(), 1, "{answer:?}");
         assert_eq!(lines.len(), 5, "{answer:?}: {lines:?}");
         for (line, name) in lines.iter().zip(["d/a", "d/b", "d/sub", "d/y", "d/z"]) {
+            // A line names the local path, which Windows writes with backslashes.
+            let line = line.replace(std::path::MAIN_SEPARATOR, "/");
             assert!(line.contains(name), "{lines:?}");
         }
         for line in &lines[1..] {
