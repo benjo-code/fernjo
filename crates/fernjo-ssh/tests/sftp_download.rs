@@ -1014,7 +1014,10 @@ async fn a_numbered_name_taken_during_a_transfer_or_by_another_kind_is_passed_ov
     assert!(!has_part(&target));
     assert_lines(
         &outcome,
-        &[("/two/x", "saved as \"x (3)\""), ("/two/y", "saved as \"y (3)\"")],
+        &[
+            ("/two/x", "saved as \"x (3)\""),
+            ("/two/y", "saved as \"y (3)\""),
+        ],
     );
 }
 
