@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import type { SessionStore, Tab } from "../sessions.svelte";
+  import { isMac, shortcutFor, shortcutKeys } from "../shortcuts";
   import type { Protocol } from "../types";
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import Icon from "./Icon.svelte";
@@ -10,13 +11,26 @@
     sessions,
     protocolOf = () => "ssh",
     onreconnectall = () => {},
+    filesEnabled = false,
+    filesOpen = false,
+    onfiles = () => {},
+    mac = isMac(),
   }: {
     sessions: SessionStore;
     /** The protocol of the connection behind a tab (decides the icon). */
     protocolOf?: (nodeId: string) => Protocol;
     /** Connects the restored tabs; the app supplies the vault question. */
     onreconnectall?: () => void | Promise<void>;
+    /** The tab in front has a file panel to show or hide. */
+    filesEnabled?: boolean;
+    filesOpen?: boolean;
+    onfiles?: () => void;
+    mac?: boolean;
   } = $props();
+
+  const filesHint = $derived(
+    `Show or hide files (${shortcutKeys(shortcutFor("toggleFiles")!, mac)})`,
+  );
 
   const DRAG_THRESHOLD = 4;
 
@@ -233,10 +247,10 @@
     {/each}
   </div>
   {#if sessions.restoredDisconnected > 0}
-    <div class="all">
+    <div class="end">
       <button
         type="button"
-        class="reconnect-all"
+        class="labelled"
         aria-label="Reconnect all restored tabs"
         title="Connect every restored tab"
         onclick={() => void onreconnectall()}
@@ -246,6 +260,19 @@
       </button>
     </div>
   {/if}
+  <div class="end">
+    <button
+      type="button"
+      class="labelled"
+      aria-pressed={filesOpen}
+      disabled={!filesEnabled}
+      title={filesHint}
+      onclick={onfiles}
+    >
+      <Icon name="folder" size={12} />
+      Files
+    </button>
+  </div>
 </div>
 
 {#if sessions.closeRequest}
@@ -265,7 +292,7 @@
     min-width: 0;
   }
 
-  .all {
+  .end {
     display: flex;
     flex: none;
     align-items: center;
@@ -274,7 +301,7 @@
     border-bottom: 1px solid var(--color-border);
   }
 
-  .reconnect-all {
+  .labelled {
     display: flex;
     align-items: center;
     gap: var(--space-2);
@@ -289,11 +316,22 @@
     cursor: default;
   }
 
-  .reconnect-all:hover {
+  .labelled:hover {
     background: var(--color-hover);
   }
 
-  .reconnect-all:focus-visible {
+  /* the panel is open: the selection's grey, never the yellow key */
+  .labelled[aria-pressed="true"] {
+    background: var(--color-selection);
+  }
+
+  .labelled:disabled {
+    border-color: var(--color-border);
+    background: transparent;
+    color: var(--color-text-muted);
+  }
+
+  .labelled:focus-visible {
     outline: 1px solid var(--color-focus);
     outline-offset: 2px;
   }

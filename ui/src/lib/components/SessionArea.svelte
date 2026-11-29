@@ -1,18 +1,24 @@
 <script lang="ts">
+  import type { FilesStore } from "../files.svelte";
+  import { clampFilesWidth, FILES_MIN, type LayoutStore } from "../layout.svelte";
   import RdpView from "../rdp/RdpView.svelte";
   import type { SessionStore } from "../sessions.svelte";
   import TerminalView from "../terminal/TerminalView.svelte";
   import type { TerminalSettings } from "../types";
   import type { VaultStore } from "../vault.svelte";
+  import FilePanel from "./FilePanel.svelte";
   import Icon from "./Icon.svelte";
   import Lamp from "./Lamp.svelte";
   import SessionPrompt from "./SessionPrompt.svelte";
+  import Splitter from "./Splitter.svelte";
 
   let {
     sessions,
     vault,
     settings,
     hidden = false,
+    files,
+    layout,
   }: {
     sessions: SessionStore;
     /** For the inline unlock prompt of a tab that waits for the vault. */
@@ -20,7 +26,15 @@
     settings: TerminalSettings;
     /** Another view (the vault manager) covers the area; the terminals stay mounted behind it. */
     hidden?: boolean;
+    /** The file panels of the SSH tabs; the panel needs `layout` for its width. */
+    files?: FilesStore;
+    layout?: LayoutStore;
   } = $props();
+
+  // what the shell's grid leaves beside the sidebar
+  const areaWidth = $derived(layout ? layout.viewportWidth - layout.effectiveSidebarWidth : 0);
+  const filesMax = $derived(clampFilesWidth(areaWidth, areaWidth));
+  const filesWidth = $derived(layout ? clampFilesWidth(layout.filesWidth, areaWidth) : 0);
 </script>
 
 <div class="area" class:hidden>
@@ -45,22 +59,43 @@
           </button>
         </div>
       {/if}
-      <div class="body">
-        {#if tab.protocol === "rdp"}
-          <RdpView
-            {tab}
-            {sessions}
-            visible={!hidden && tab.id === sessions.activeId}
-            locked={tab.state === "needsVault" || tab.prompt !== null}
-          />
-        {:else}
-          <TerminalView
-            {tab}
-            {sessions}
-            {settings}
-            visible={!hidden && tab.id === sessions.activeId}
-            locked={tab.state === "needsVault" || tab.prompt !== null}
-          />
+      <div class="row">
+        <div class="body">
+          {#if tab.protocol === "rdp"}
+            <RdpView
+              {tab}
+              {sessions}
+              visible={!hidden && tab.id === sessions.activeId}
+              locked={tab.state === "needsVault" || tab.prompt !== null}
+            />
+          {:else}
+            <TerminalView
+              {tab}
+              {sessions}
+              {settings}
+              visible={!hidden && tab.id === sessions.activeId}
+              locked={tab.state === "needsVault" || tab.prompt !== null}
+            />
+          {/if}
+        </div>
+        <!-- Only the tab in front has its panel in the page: what it shows lives in the store, and
+             a drop can only land on a panel that is seen. -->
+        {#if files && layout && !hidden && tab.id === sessions.activeId && tab.protocol === "ssh" && files.of(tab.id).open}
+          <div class="divider">
+            <Splitter
+              orientation="vertical"
+              invert
+              label="Resize the file panel"
+              value={filesWidth}
+              min={Math.min(FILES_MIN, filesMax)}
+              max={filesMax}
+              onchange={(px) => layout.setFilesWidth(px)}
+              onreset={() => layout.resetFilesWidth()}
+            />
+          </div>
+          <div class="side" style:width="{filesWidth}px">
+            <FilePanel tabId={tab.id} {files} />
+          </div>
         {/if}
       </div>
       <!-- Only the tab in front shows its prompt, so it can take the keyboard when it appears (a
@@ -91,10 +126,31 @@
     flex-direction: column;
   }
 
-  /* the terminal's own box: what is left under the bar */
+  /* under the bar: the session, and the file panel right of it when it is open */
+  .row {
+    display: flex;
+    flex: 1 1 0;
+    min-height: 0;
+  }
+
+  /* the terminal's own box: what the file panel leaves */
   .body {
     position: relative;
     flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  /* takes no room; the splitter's hit area hangs over the panel's left edge */
+  .divider {
+    position: relative;
+    flex: none;
+    width: 0;
+  }
+
+  .side {
+    flex: none;
+    min-width: 0;
     min-height: 0;
   }
 

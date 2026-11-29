@@ -164,6 +164,7 @@ describe("SHORTCUTS", () => {
         "prevTab",
         "quickConnect",
         "terminalSearch",
+        "toggleFiles",
       ].sort(),
     );
     for (const mac of [false, true]) {
@@ -223,5 +224,23 @@ describe("quick connect chord", () => {
     expect(routeKey(k("N", { ctrl: true, shift: true }), false, "remote")).toBeNull();
     expect(shortcutKeys(shortcutFor("quickConnect")!, false)).toBe("Ctrl+Shift+N");
     expect(shortcutKeys(shortcutFor("quickConnect")!, true)).toBe("Cmd+N");
+  });
+});
+
+describe("file panel chord", () => {
+  test("Ctrl+Shift+E and Cmd+E toggle files", () => {
+    for (const focus of ["none", "terminal"] as const) {
+      expect(routeKey(k("E", { ctrl: true, shift: true }), false, focus)).toBe("toggleFiles");
+      expect(routeKey(k("e", { meta: true }), true, focus)).toBe("toggleFiles");
+    }
+    // a remote desktop keeps the chord
+    expect(routeKey(k("E", { ctrl: true, shift: true }), false, "remote")).toBeNull();
+    expect(routeKey(k("e", { meta: true }), true, "remote")).toBeNull();
+    // plain Ctrl+E is the shell's "end of line"
+    expect(routeKey(k("e", { ctrl: true }), false, "terminal")).toBeNull();
+    expect(routeKey(k("e", { ctrl: true }), true, "terminal")).toBeNull();
+    expect(shortcutFor("toggleFiles")?.label).toBe("Show or hide files");
+    expect(shortcutKeys(shortcutFor("toggleFiles")!, false)).toBe("Ctrl+Shift+E");
+    expect(shortcutKeys(shortcutFor("toggleFiles")!, true)).toBe("Cmd+E");
   });
 });

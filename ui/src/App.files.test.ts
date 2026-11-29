@@ -1,0 +1,188 @@
+import { flushSync, mount, tick, unmount } from "svelte";
+import { afterEach, expect, test, vi } from "vitest";
+import App from "./App.svelte";
+import { LAYOUT_KEY } from "./lib/layout.svelte";
+import { conn, mockApi, remoteEntry, remoteListing, vaultStatus } from "./lib/testing";
+import type { SessionEvent, SessionState } from "./lib/types";
+
+vi.mock("./lib/terminal/controller", () => ({
+  TerminalController: class {
+    cols = 80;
+    rows = 24;
+    mount() {}
+    setVisible() {}
+    fit() {}
+    focus() {}
+    write() {}
+    setOptions() {}
+    refreshTheme() {}
+    dispose() {}
+  },
+}));
+
+vi.stubGlobal(
+  "ResizeObserver",
+  class {
+    observe() {}
+    disconnect() {}
+  },
+);
+
+let app: ReturnType<typeof mount> | null = null;
+
+afterEach(() => {
+  if (app) unmount(app);
+  app = null;
+  document.body.innerHTML = "";
+  localStorage.clear();
+});
+
+const settle = async () => {
+  await new Promise((r) => setTimeout(r, 0));
+  flushSync();
+  await tick();
+};
+
+async function start() {
+  const handlers: ((e: SessionEvent | ArrayBuffer) => void)[] = [];
+  const mock = mockApi([conn("web-01"), conn("db-02"), conn("DC01", "rdp")], {
+    vaultStatus: async () => vaultStatus({ state: "unlocked" }),
+    openSession: async (_node, onEvent) => {
+      handlers.push(onEvent);
+      return `sid-${handlers.length}`;
+    },
+    sftpOpen: async () => remoteListing([remoteEntry("index.html")]),
+  });
+  app = mount(App, { target: document.body, props: { api: mock.api } });
+  await settle();
+  const open = async (id: string) => {
+    [...document.querySelectorAll<HTMLElement>('[role="treeitem"]')]
+      .find((el) => el.dataset.nodeId === id)!
+      .dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+    await settle();
+  };
+  const state = async (at: number, value: SessionState) => {
+    handlers[at]!({
+      kind: "state",
+      state: value,
+      detail: null,
+      exitStatus: null,
+      endedCleanly: false,
+    });
+    await settle();
+  };
+  return { ...mock, open, state };
+}
+
+const files = () =>
+  [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+    (b) => b.textContent?.trim() === "Files",
+  )!;
+const panels = () => document.querySelectorAll("[data-files-panel]");
+const splitter = () => document.querySelector<HTMLElement>('[aria-label="Resize the file panel"]');
+
+async function chord(init: KeyboardEventInit = { key: "E", ctrlKey: true, shiftKey: true }) {
+  const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+  document.body.dispatchEvent(event);
+  await settle();
+  return event;
+}
+
+test("the_files_button_opens_the_panel_of_a_connected_ssh_tab_beside_the_terminal", async () => {
+  const s = await start();
+  await s.open("web-01");
+  expect(files().disabled).toBe(true);
+  await s.state(0, "connected");
+  expect(files().disabled).toBe(false);
+  expect(panels()).toHaveLength(0);
+
+  files().click();
+  await settle();
+  expect(panels()).toHaveLength(1);
+  expect(files().getAttribute("aria-pressed")).toBe("true");
+  expect(s.calls.sftpOpen).toEqual([["sid-1"]]);
+  expect(panels()[0]!.textContent).toContain("index.html");
+  // beside the terminal, in the same pane
+  const pane = panels()[0]!.closest(".pane")!;
+  expect(pane.querySelector(".view")).not.toBeNull();
+  expect(splitter()!.getAttribute("aria-orientation")).toBe("vertical");
+
+  files().click();
+  await settle();
+  expect(panels()).toHaveLength(0);
+  expect(splitter()).toBeNull();
+});
+
+test("the_shortcut_toggles_the_panel_and_open_is_per_tab", async () => {
+  const s = await start();
+  await s.open("web-01");
+  await s.state(0, "connected");
+  expect((await chord()).defaultPrevented).toBe(true);
+  expect(panels()).toHaveLength(1);
+
+  await s.open("db-02");
+  await s.state(1, "connected");
+  // the other tab's panel is closed, and only the tab in front has one in the page
+  expect(panels()).toHaveLength(0);
+  expect(files().getAttribute("aria-pressed")).toBe("false");
+  await s.open("web-01");
+  expect(panels()).toHaveLength(1);
+  await chord();
+  expect(panels()).toHaveLength(0);
+});
+
+test("an_rdp_tab_has_no_files", async () => {
+  const s = await start();
+  await s.open("DC01");
+  await s.state(0, "connected");
+  expect(files().disabled).toBe(true);
+  await chord();
+  expect(panels()).toHaveLength(0);
+  expect(s.calls.sftpOpen).toEqual([]);
+});
+
+test("a_lost_connection_leaves_the_panel_saying_so_and_it_can_still_be_closed", async () => {
+  const s = await start();
+  await s.open("web-01");
+  await s.state(0, "connected");
+  await chord();
+  await s.state(0, "disconnected");
+  expect(panels()[0]!.textContent).toContain("Not connected.");
+  expect(files().disabled).toBe(false);
+  files().click();
+  await settle();
+  expect(panels()).toHaveLength(0);
+  expect(files().disabled).toBe(true);
+});
+
+test("the_vault_view_takes_the_files_with_it", async () => {
+  const s = await start();
+  await s.open("web-01");
+  await s.state(0, "connected");
+  await chord();
+  document.querySelector<HTMLButtonElement>("button[aria-label^='Vault']")!.click();
+  await settle();
+  expect(panels()).toHaveLength(0);
+  expect(files().disabled).toBe(true);
+});
+
+test("the_splitter_resizes_the_panel_and_the_width_is_kept", async () => {
+  const s = await start();
+  await s.open("web-01");
+  await s.state(0, "connected");
+  await chord();
+  const side = () => panels()[0]!.parentElement!;
+  const width = () => parseInt(side().style.width, 10);
+  expect(width()).toBe(Math.min(420, window.innerWidth - 300 - 320));
+  const before = width();
+  // the panel is right of the bar: the arrow to the right makes it narrower
+  splitter()!.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }),
+  );
+  await settle();
+  expect(width()).toBe(before - 16);
+  expect(JSON.parse(localStorage.getItem(LAYOUT_KEY)!).filesWidth).toBe(before - 16);
+  splitter()!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  await settle();
+  expect(width()).toBe(before);
+});

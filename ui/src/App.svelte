@@ -10,6 +10,7 @@
   import TabStrip from "./lib/components/TabStrip.svelte";
   import VaultManager from "./lib/components/VaultManager.svelte";
   import { startActivityHeartbeat } from "./lib/activity";
+  import { FilesStore } from "./lib/files.svelte";
   import { ImportStore } from "./lib/import.svelte";
   import { OpenTabsStore } from "./lib/open-tabs.svelte";
   import { LayoutStore, SIDEBAR_DEFAULT } from "./lib/layout.svelte";
@@ -40,11 +41,18 @@
   const terminal = new TerminalSettingsStore(api);
 
   // svelte-ignore state_referenced_locally
+  const files: FilesStore = new FilesStore(
+    api,
+    (tabId) => sessions.tabs.find((t) => t.id === tabId)?.sessionId ?? null,
+  );
+
+  // svelte-ignore state_referenced_locally
   const sessions = new SessionStore(
     api,
     (id) => findNode(store.children, id)?.name ?? "Session",
     () => (terminal.info ?? DEFAULT_TERMINAL).closeOnExit,
     protocolOf,
+    files,
   );
 
   // svelte-ignore state_referenced_locally
@@ -197,6 +205,19 @@
     });
   });
 
+  const activeTab = $derived(sessions.tabs.find((t) => t.id === sessions.activeId));
+  const filesOpen = $derived(activeTab ? files.of(activeTab.id).open : false);
+  // a connected SSH tab; an open panel can always be closed again, also after the connection went
+  const filesEnabled = $derived(
+    view !== "vault" &&
+      activeTab?.protocol === "ssh" &&
+      (activeTab.state === "connected" || filesOpen),
+  );
+
+  function toggleFiles() {
+    if (filesEnabled) files.toggle(activeTab!.id);
+  }
+
   let sidebar: Sidebar | undefined = $state();
 
   // Asks the manager to start on the new-credential form; a fresh token each time, so it also
@@ -215,9 +236,10 @@
   }
 
   /**
-   * Only the app chords are handled here: tab switching, full screen, closing and the filter. Copy,
-   * paste and search belong to the terminal controller, which leaves the app chords unhandled so
-   * they get here. A remote desktop keeps every key except full screen and the tab switch.
+   * Only the app chords are handled here: tab switching, full screen, closing, the files and the
+   * filter. Copy, paste and search belong to the terminal controller, which leaves the app chords
+   * unhandled so they get here. A remote desktop keeps every key except full screen and the tab
+   * switch.
    */
   function onkeydown(e: KeyboardEvent) {
     // a modal (settings, any confirm dialog) owns the keyboard; so does anything that handled the key
@@ -246,6 +268,8 @@
         return;
       }
       sessions.requestClose(closing);
+    } else if (action === "toggleFiles") {
+      if (!e.repeat) toggleFiles();
     } else if (action === "focusFilter") {
       sidebar?.focusFilter();
     } else if (action === "quickConnect") {
@@ -325,7 +349,14 @@
   </Sidebar>
   <main class="main">
     {#if sessions.tabs.length > 0 && !sessions.remoteFullscreen}
-      <TabStrip {sessions} {protocolOf} onreconnectall={() => sessions.reconnectAll(ensureVault)} />
+      <TabStrip
+        {sessions}
+        {protocolOf}
+        {filesEnabled}
+        {filesOpen}
+        onfiles={toggleFiles}
+        onreconnectall={() => sessions.reconnectAll(ensureVault)}
+      />
     {/if}
     <div class="content">
       {#if view === "vault"}
@@ -337,7 +368,14 @@
         />
       {/if}
       {#if sessions.tabs.length > 0}
-        <SessionArea {sessions} {vault} settings={terminalSettings} hidden={view === "vault"} />
+        <SessionArea
+          {sessions}
+          {vault}
+          {files}
+          {layout}
+          settings={terminalSettings}
+          hidden={view === "vault"}
+        />
       {:else if view !== "vault"}
         {#if store.loadError || !store.loaded}
           <!-- nothing to say until the tree is there (the notice bar explains a load failure) -->

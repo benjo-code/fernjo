@@ -17,18 +17,28 @@ import type {
 
 export interface TabFiles {
   open: boolean;
+  /** The session is connected; without it there is nothing to show. */
+  connected: boolean;
   listing: RemoteListing | null;
   /** A listing, a new folder or a rename is on its way. */
   busy: boolean;
   error: string | null;
   /** Indices into `listing.entries`. */
   selected: SvelteSet<number>;
+  /** The row the keyboard moves from: a selected one, or `null`. */
+  cursor: number | null;
   sort: { key: "name" | "size" | "modified"; down: boolean };
   /** In id order. */
   jobs: TransferJob[];
 }
 
 export type SortKey = TabFiles["sort"]["key"];
+
+/** A row as shown; `index` is the entry's place in the listing. */
+export interface FileRow {
+  index: number;
+  entry: RemoteEntry;
+}
 
 /**
  * Entries chosen for an action: indices together with the id of the listing they were read from.
@@ -67,26 +77,28 @@ function trim(jobs: TransferJob[]): TransferJob[] {
 // The listing and the jobs are replaced whole, so they need no deep proxy (10 000 entries).
 class View implements TabFiles {
   open = $state(false);
+  connected = $state(false);
   listing = $state.raw<RemoteListing | null>(null);
   busy = $state(false);
   error = $state<string | null>(null);
   readonly selected = new SvelteSet<number>();
+  cursor = $state<number | null>(null);
   sort = $state.raw<TabFiles["sort"]>({ key: "name", down: false });
   jobs = $state.raw<TransferJob[]>([]);
 }
 
 class Tab {
   readonly view = new View();
-  connected = false;
+  /** Open dialogs and menus that name entries of the shown listing: no refresh meanwhile. */
+  holds = 0;
   /** Number of the latest listing request; older replies are dropped. */
   latest = 0;
   /** Something may have changed that no listing applied here shows: read the folder again. */
   owed = false;
   /** That came after the latest request was sent, so its listing may not show it either. */
   newer = false;
-  /** Where a Shift range starts, and the row the keyboard moves from. */
+  /** Where a Shift range starts. */
   anchor: number | null = null;
-  cursor: number | null = null;
   /** Jobs taken off the list; ids are never used twice. */
   readonly cleared = new SvelteSet<number>();
 }
@@ -95,6 +107,8 @@ export class FilesStore implements SessionListener {
   #api: Api;
   #sessionIdOf: (tabId: string) => string | null;
   #tabs = new SvelteMap<string, Tab>();
+  /** The sorted rows of a listing: with 10 000 entries, sorting per key press would drag. */
+  #sorted = new WeakMap<RemoteListing, { sort: TabFiles["sort"]; rows: FileRow[] }>();
 
   constructor(api: Api, sessionIdOf: (tabId: string) => string | null) {
     this.#api = api;
@@ -109,7 +123,7 @@ export class FilesStore implements SessionListener {
   toggle(tabId: string): void {
     const tab = this.#tab(tabId);
     tab.view.open = !tab.view.open;
-    if (tab.view.open && tab.connected) void this.#open(tabId, tab);
+    if (tab.view.open && tab.view.connected) void this.#open(tabId, tab);
   }
 
   async go(tabId: string, to: NavTarget): Promise<void> {
@@ -128,13 +142,36 @@ export class FilesStore implements SessionListener {
     await this.go(tabId, { to: "entry", listing, index });
   }
 
-  /** The entries as shown: folders first, then by the sort key; `index` is the listing's. */
-  rows(tabId: string): { index: number; entry: RemoteEntry }[] {
+  /**
+   * Keeps the store's own refreshes back until the returned function is called: a dialog or menu
+   * names entries of the shown listing, and a refresh would replace it. What the user asks for is
+   * still read. A refresh that came due meanwhile runs on the last release.
+   */
+  hold(tabId: string): () => void {
+    const tab = this.#tabs.get(tabId);
+    if (!tab) return () => {};
+    tab.holds++;
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      tab.holds--;
+      if (tab.owed && this.#tabs.get(tabId) === tab) this.#readOwed(tabId, tab);
+    };
+  }
+
+  /**
+   * The entries as shown: folders first, then by the sort key. The array is shared between calls;
+   * callers must not change it.
+   */
+  rows(tabId: string): FileRow[] {
     const { listing, sort } = this.of(tabId);
     if (!listing) return [];
+    const known = this.#sorted.get(listing);
+    if (known?.sort === sort) return known.rows;
     const { key, down } = sort;
     const direction = down ? -1 : 1;
-    return listing.entries
+    const rows = listing.entries
       .map((entry, index) => ({ index, entry }))
       .sort((a, b) => {
         const folders = Number(b.entry.kind === "folder") - Number(a.entry.kind === "folder");
@@ -143,6 +180,8 @@ export class FilesStore implements SessionListener {
         const by = key === "name" ? 0 : (a.entry[key] ?? -1) - (b.entry[key] ?? -1);
         return direction * (by || a.entry.name.localeCompare(b.entry.name));
       });
+    this.#sorted.set(listing, { sort, rows });
+    return rows;
   }
 
   /** The same column again turns the order around. */
@@ -167,12 +206,12 @@ export class FilesStore implements SessionListener {
     const { selected } = tab.view;
     if (mods.toggle) {
       if (selected.delete(index)) {
-        if (tab.cursor === index) tab.cursor = [...selected].pop() ?? null;
-        if (tab.anchor === index) tab.anchor = tab.cursor;
+        if (tab.view.cursor === index) tab.view.cursor = [...selected].pop() ?? null;
+        if (tab.anchor === index) tab.anchor = tab.view.cursor;
         return;
       }
       selected.add(index);
-      tab.anchor = tab.cursor = index;
+      tab.anchor = tab.view.cursor = index;
     } else if (mods.range) {
       this.#range(tabId, tab, index);
     } else {
@@ -185,8 +224,8 @@ export class FilesStore implements SessionListener {
     if (!tab) return;
     const rows = this.rows(tabId);
     for (const row of rows) tab.view.selected.add(row.index);
-    tab.cursor ??= rows[0]?.index ?? null;
-    tab.anchor ??= tab.cursor;
+    tab.view.cursor ??= rows[0]?.index ?? null;
+    tab.anchor ??= tab.view.cursor;
   }
 
   /**
@@ -197,7 +236,7 @@ export class FilesStore implements SessionListener {
     const tab = this.#tabs.get(tabId);
     const rows = this.rows(tabId);
     if (!tab || rows.length === 0) return null;
-    const at = rows.findIndex((r) => r.index === tab.cursor);
+    const at = rows.findIndex((r) => r.index === tab.view.cursor);
     const start = delta > 0 ? 0 : rows.length - 1;
     const to = at < 0 ? start : Math.min(Math.max(at + delta, 0), rows.length - 1);
     const { index } = rows[to]!;
@@ -302,8 +341,8 @@ export class FilesStore implements SessionListener {
   state(tabId: string, state: SessionState): void {
     const tab = this.#tab(tabId);
     const connected = state === "connected";
-    if (connected === tab.connected) return;
-    tab.connected = connected;
+    if (connected === tab.view.connected) return;
+    tab.view.connected = connected;
     if (connected) {
       if (tab.view.open) void this.#open(tabId, tab);
     } else {
@@ -359,7 +398,8 @@ export class FilesStore implements SessionListener {
    */
   #readOwed(tabId: string, tab: Tab): void {
     const sid = this.#sessionIdOf(tabId);
-    if (!sid || !tab.view.open || !tab.connected || tab.view.busy) return;
+    const { open, connected, busy } = tab.view;
+    if (!sid || !open || !connected || busy || tab.holds > 0) return;
     void this.#request(tabId, tab, () => this.#api.sftpNavigate(sid, { to: "refresh" }), "refresh");
   }
 
@@ -433,7 +473,7 @@ export class FilesStore implements SessionListener {
   #only(tab: Tab, index: number): void {
     this.#clearSelection(tab);
     tab.view.selected.add(index);
-    tab.anchor = tab.cursor = index;
+    tab.anchor = tab.view.cursor = index;
   }
 
   #range(tabId: string, tab: Tab, index: number): void {
@@ -448,11 +488,11 @@ export class FilesStore implements SessionListener {
     for (let i = Math.min(from, to); i <= Math.max(from, to); i++) {
       tab.view.selected.add(rows[i]!.index);
     }
-    tab.cursor = index;
+    tab.view.cursor = index;
   }
 
   #clearSelection(tab: Tab): void {
     tab.view.selected.clear();
-    tab.anchor = tab.cursor = null;
+    tab.anchor = tab.view.cursor = null;
   }
 }

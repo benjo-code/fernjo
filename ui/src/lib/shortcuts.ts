@@ -7,7 +7,8 @@ export type AppAction =
   | "terminalSearch"
   | "copy"
   | "paste"
-  | "fullscreen";
+  | "fullscreen"
+  | "toggleFiles";
 
 /** Where the keyboard focus is: a terminal, a remote desktop, or anything else. */
 export type FocusKind = "none" | "terminal" | "remote";
@@ -36,6 +37,7 @@ const CHORDS: Record<string, AppAction> = {
   f: "terminalSearch",
   c: "copy",
   v: "paste",
+  e: "toggleFiles",
 };
 
 /** Ctrl+Shift+F11 on every platform. */
@@ -90,6 +92,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { label: "Search in the terminal", action: "terminalSearch", key: "F" },
   { label: "Copy in the terminal", action: "copy", key: "C" },
   { label: "Paste in the terminal", action: "paste", key: "V" },
+  { label: "Show or hide files", action: "toggleFiles", key: "E" },
   { label: "Remote desktop full screen", action: "fullscreen", key: FULLSCREEN_KEY, shift: true },
   { label: "Open a connection", text: () => "Double-click or Enter" },
   { label: "Select several", text: (mac) => `${mac ? "Cmd" : "Ctrl"}+click` },

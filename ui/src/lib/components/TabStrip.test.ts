@@ -364,3 +364,44 @@ describe("TabStrip", () => {
     });
   });
 });
+
+test("Files is enabled only for a connected SSH tab and shows whether the panel is open", () => {
+  const mock = mockApi();
+  const sessions = new SessionStore(
+    mock.api,
+    (id) => id,
+    () => true,
+  );
+  sessions.open("a");
+  const onfiles = vi.fn();
+  /** Mounts the strip again with these props. */
+  const show = (filesEnabled: boolean, filesOpen: boolean) => {
+    if (mounted) unmount(mounted);
+    document.body.innerHTML = "";
+    mounted = mount(TabStrip, {
+      target: document.body,
+      props: { sessions, filesEnabled, filesOpen, onfiles },
+    });
+    flushSync();
+  };
+  const files = () =>
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.trim() === "Files",
+    )!;
+  show(false, false);
+  expect(files().disabled).toBe(true);
+  expect(files().getAttribute("aria-pressed")).toBe("false");
+  expect(files().title).toMatch(/^Show or hide files \((Ctrl\+Shift\+E|Cmd\+E)\)$/);
+  files().click();
+  expect(onfiles).not.toHaveBeenCalled();
+
+  show(true, false);
+  expect(files().disabled).toBe(false);
+  files().click();
+  expect(onfiles).toHaveBeenCalledTimes(1);
+
+  show(true, true);
+  expect(files().getAttribute("aria-pressed")).toBe("true");
+  // it is no tab: the tab list does not hold it
+  expect(document.querySelector('[role="tablist"]')!.contains(files())).toBe(false);
+});

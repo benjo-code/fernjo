@@ -741,3 +741,100 @@ describe("FilesStore", () => {
     expect(s.files.of("t").error).toBe("Too many transfers are waiting.");
   });
 });
+
+describe("FilesStore, what the panel reads", () => {
+  test("connected and the keyboard's row are told", async () => {
+    const s = await opened();
+    expect(s.files.of("t")).toMatchObject({ connected: true, cursor: null });
+    const reached = s.files.step("t", 1, false);
+    expect(s.files.of("t").cursor).toBe(reached);
+    s.files.state("t", "disconnected");
+    expect(s.files.of("t")).toMatchObject({ connected: false, cursor: null });
+  });
+
+  test("the rows are sorted once per listing and order", async () => {
+    const s = await opened();
+    const first = s.files.rows("t");
+    expect(s.files.rows("t")).toBe(first);
+    s.files.sortBy("t", "size");
+    expect(s.files.rows("t")).not.toBe(first);
+    const bySize = s.files.rows("t");
+    await s.files.go("t", { to: "refresh" });
+    expect(s.files.rows("t")).not.toBe(bySize);
+  });
+});
+
+describe("FilesStore, holding refreshes", () => {
+  const done = () => transferJob(1, { state: "done" });
+
+  test("a held refresh runs on release", async () => {
+    const s = await opened();
+    const release = s.files.hold("t");
+    s.files.job("t", done());
+    await tick();
+    expect(s.calls.sftpNavigate).toEqual([]);
+    expect(s.files.of("t").listing?.listing).toBe(1);
+    release();
+    await tick();
+    expect(s.calls.sftpNavigate).toEqual([["s-t", { to: "refresh" }]]);
+    expect(s.files.of("t").listing?.listing).toBe(2);
+  });
+
+  test("every hold has to be released, and only once counts", async () => {
+    const s = await opened();
+    const a = s.files.hold("t");
+    const b = s.files.hold("t");
+    s.files.job("t", done());
+    a();
+    a();
+    await tick();
+    expect(s.calls.sftpNavigate).toEqual([]);
+    b();
+    await tick();
+    expect(s.calls.sftpNavigate).toHaveLength(1);
+  });
+
+  test("release with nothing owed reads nothing", async () => {
+    const s = await opened();
+    s.files.hold("t")();
+    await tick();
+    expect(s.calls.sftpNavigate).toEqual([]);
+  });
+
+  test("a held tab still lists what the user asks for", async () => {
+    const s = await opened();
+    const release = s.files.hold("t");
+    s.files.job("t", done());
+    await s.files.go("t", { to: "up" });
+    expect(s.calls.sftpNavigate).toEqual([["s-t", { to: "up" }]]);
+    release();
+    await tick();
+    // that listing came after the job, so nothing is owed any more
+    expect(s.calls.sftpNavigate).toHaveLength(1);
+  });
+
+  test("the follow-up of a failed change waits for the release too", async () => {
+    const s = await opened({
+      sftpRename: async () => {
+        throw apiError("name_exists", "There is already one.");
+      },
+    });
+    const release = s.files.hold("t");
+    await s.files.rename("t", 1, 0, "other");
+    expect(s.calls.sftpNavigate).toEqual([]);
+    release();
+    await tick();
+    expect(s.calls.sftpNavigate).toEqual([["s-t", { to: "refresh" }]]);
+  });
+
+  test("an unknown or closed tab can be held and released", async () => {
+    const s = await opened();
+    s.files.hold("nobody")();
+    const release = s.files.hold("t");
+    s.files.job("t", done());
+    s.files.closed("t");
+    release();
+    await tick();
+    expect(s.calls.sftpNavigate).toEqual([]);
+  });
+});
