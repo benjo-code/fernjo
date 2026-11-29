@@ -595,6 +595,49 @@ describe("FilePanel", () => {
     expect(s.calls.sftpNavigate).toEqual([]);
   });
 
+  test("Ctrl+R and Cmd+R in the list refresh it", async () => {
+    const s = await setup();
+    const event = await press("r", { ctrlKey: true });
+    expect(event.defaultPrevented).toBe(true);
+    expect(s.calls.sftpNavigate).toEqual([["sid", { to: "refresh" }]]);
+    // other chords with R are not the list's
+    for (const init of [
+      { ctrlKey: true, shiftKey: true },
+      { ctrlKey: true, altKey: true },
+      { metaKey: true },
+      {},
+    ]) {
+      await press("r", init);
+    }
+    expect(s.calls.sftpNavigate).toHaveLength(1);
+
+    unmount(mounted!);
+    mounted = mount(FilePanel, {
+      target: document.body,
+      props: { tabId: "t", files: s.files, mac: true },
+    });
+    await settle();
+    expect((await press("r", { metaKey: true })).defaultPrevented).toBe(true);
+    expect(s.calls.sftpNavigate).toHaveLength(2);
+    await press("r", { ctrlKey: true });
+    expect(s.calls.sftpNavigate).toHaveLength(2);
+  });
+
+  test("a held Enter asks for one dialog only", async () => {
+    const s = await setup();
+    await click(row("a.txt"));
+    const held = await press("Enter", { repeat: true });
+    expect(held.defaultPrevented).toBe(true);
+    expect(s.calls.sftpDownload).toEqual([]);
+    await press("Enter");
+    await press("Enter", { repeat: true });
+    expect(s.calls.sftpDownload).toEqual([["sid", 1, [2]]]);
+    // nor does it walk into one folder after the other
+    await click(row("assets"));
+    await press("Enter", { repeat: true });
+    expect(s.calls.sftpNavigate).toEqual([]);
+  });
+
   test("without a panel F5 is left alone", async () => {
     await setup();
     unmount(mounted!);

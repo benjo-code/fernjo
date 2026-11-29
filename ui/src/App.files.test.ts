@@ -39,6 +39,7 @@ afterEach(() => {
   app = null;
   document.body.innerHTML = "";
   localStorage.clear();
+  vi.restoreAllMocks();
 });
 
 const settle = async () => {
@@ -206,6 +207,88 @@ test("a_lost_connection_leaves_the_panel_saying_so_and_it_can_still_be_closed", 
   await settle();
   expect(panels()).toHaveLength(0);
   expect(files().disabled).toBe(true);
+});
+
+/** What would make the web view load the page again, and end every session with it. */
+const RELOAD_KEYS: KeyboardEventInit[] = [
+  { key: "F5" },
+  { key: "F5", shiftKey: true },
+  { key: "F5", ctrlKey: true },
+  { key: "r", ctrlKey: true },
+  { key: "R", ctrlKey: true, shiftKey: true },
+];
+
+async function pressed(el: Element, init: KeyboardEventInit) {
+  const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+  el.dispatchEvent(event);
+  await settle();
+  return event.defaultPrevented;
+}
+
+async function swallowed(el: Element | null, where: string, keys = RELOAD_KEYS) {
+  expect(el, where).not.toBeNull();
+  for (const init of keys) {
+    expect(await pressed(el!, init), `${where}: ${JSON.stringify(init)}`).toBe(true);
+  }
+}
+
+test("reload_keys_are_swallowed_in_the_tree_the_rename_field_the_page_and_settings", async () => {
+  await start();
+  await swallowed(document.body, "body");
+  const item = () => document.querySelector<HTMLElement>('[role="treeitem"]');
+  await swallowed(item(), "tree");
+
+  item()!.click();
+  await settle();
+  await pressed(item()!, { key: "F2" });
+  const rename = document.querySelector<HTMLInputElement>('[role="treeitem"] input');
+  // the editor stops every key from going further
+  await swallowed(rename, "rename field");
+  expect(rename!.isConnected).toBe(true);
+  await pressed(rename!, { key: "Escape" });
+
+  document.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click();
+  await settle();
+  const dialog = () => document.querySelector('[aria-modal="true"]');
+  await swallowed(dialog()!.querySelector("input, select, button"), "Settings");
+  expect(dialog()).not.toBeNull();
+});
+
+test("reload_keys_in_the_file_list_are_swallowed_and_refresh_it_once", async () => {
+  const s = await start();
+  await s.open("web-01");
+  await s.state(0, "connected");
+  await chord();
+  const grid = document.querySelector<HTMLElement>('[role="grid"]')!;
+  for (const key of [{ key: "F5" }, { key: "r", ctrlKey: true }]) {
+    const before = s.calls.sftpNavigate.length;
+    await swallowed(grid, "file list", [key]);
+    expect(s.calls.sftpNavigate.slice(before)).toEqual([["sid-1", { to: "refresh" }]]);
+  }
+  await swallowed(grid, "file list");
+});
+
+test("a_terminal_and_a_remote_desktop_keep_the_reload_keys", async () => {
+  await start();
+  const outside = document.createElement("div");
+  outside.innerHTML =
+    '<div class="xterm"><textarea></textarea></div>' +
+    "<div data-remote-desktop><canvas></canvas></div>";
+  document.body.append(outside);
+  for (const el of [outside.querySelector("textarea")!, outside.querySelector("canvas")!]) {
+    for (const init of RELOAD_KEYS) expect(await pressed(el, init)).toBe(false);
+  }
+});
+
+test("cmd_r_is_swallowed_on_macos_only", async () => {
+  await start();
+  const keys = [
+    { key: "r", metaKey: true },
+    { key: "R", metaKey: true, shiftKey: true },
+  ];
+  for (const init of keys) expect(await pressed(document.body, init)).toBe(false);
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  await swallowed(document.body, "macOS", keys);
 });
 
 test("the_vault_view_takes_the_files_with_it", async () => {

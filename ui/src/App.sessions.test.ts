@@ -635,6 +635,19 @@ test("a drop elsewhere does nothing", async () => {
   expect(s.calls.sftpUploadDropped).toEqual([]);
 });
 
+// an unhandled rejection fails the test run
+test("a drop listener that cannot be set up is handled at once", async () => {
+  await start([], {
+    onFilesDrop: async () => {
+      throw new Error("no such event");
+    },
+  });
+  await settle();
+  unmount(app!);
+  app = null;
+  await settle();
+});
+
 test("closing the app stops listening for drops", async () => {
   let stopped = 0;
   const mock = await start([], { onFilesDrop: async () => () => void stopped++ });

@@ -139,6 +139,12 @@
       files.selectAll(tabId);
       return;
     }
+    // the browser's "load again" key does here what it says: the folder is read again
+    if (command && !e.shiftKey && e.key.toLowerCase() === "r") {
+      e.preventDefault();
+      void files.go(tabId, { to: "refresh" });
+      return;
+    }
     // every other chord belongs to the app
     if (e.ctrlKey || e.metaKey) return;
     switch (e.key) {
@@ -149,7 +155,8 @@
         break;
       }
       case "Enter":
-        if (view.listing && view.cursor !== null) {
+        // a held key must not ask for one dialog, or open one folder, after the other
+        if (!e.repeat && view.listing && view.cursor !== null) {
           void files.activate(tabId, view.listing.listing, view.cursor);
         }
         break;

@@ -16,7 +16,7 @@
   import { LayoutStore, SIDEBAR_DEFAULT } from "./lib/layout.svelte";
   import { findNode } from "./lib/rows";
   import { SessionStore } from "./lib/sessions.svelte";
-  import { isMac, routeKey } from "./lib/shortcuts";
+  import { isMac, isReloadKey, routeKey } from "./lib/shortcuts";
   import { tabToClose } from "./lib/tabs";
   import { TreeStore } from "./lib/store.svelte";
   import { SyncStore } from "./lib/sync.svelte";
@@ -246,8 +246,8 @@
   }
 
   onMount(() => {
-    const listening = api.onFilesDrop(onfilesdrop);
     // without the event there is no drop; the Upload button still works
+    const listening = api.onFilesDrop(onfilesdrop).catch(() => () => {});
     return () => void listening.then((stop) => stop()).catch(() => {});
   });
 
@@ -266,6 +266,18 @@
   function newCredential() {
     newCredentialToken = ++newCredentialCount;
     view = "vault";
+  }
+
+  /**
+   * F5 and Ctrl+R load the page again in the web view, which ends every session: they are swallowed
+   * everywhere but in a terminal and a remote desktop, which have their own use for them (Ctrl+R
+   * searches a shell's history). In the capture phase, so that a component which keeps a key to
+   * itself (a dialog, the tree's rename field) cannot let one through.
+   */
+  function onreloadkey(e: KeyboardEvent) {
+    const target = e.target instanceof Element ? e.target : null;
+    if (target?.closest(".xterm, [data-remote-desktop]")) return;
+    if (isReloadKey(e, isMac())) e.preventDefault();
   }
 
   /**
@@ -345,6 +357,7 @@
   onresize={() => (layout.viewportWidth = window.innerWidth)}
   onpagehide={endSessions}
   onbeforeunload={endSessions}
+  onkeydowncapture={onreloadkey}
   {onkeydown}
 />
 

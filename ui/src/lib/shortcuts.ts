@@ -68,6 +68,17 @@ export function routeKey(e: Key, mac: boolean, focus: FocusKind): AppAction | nu
 }
 
 /**
+ * Whether the key press makes the web view load the page again, which would end every session: F5
+ * with any modifier, and Ctrl+R or Ctrl+Shift+R (on macOS also with Cmd). Ctrl+Alt is AltGr,
+ * which types a character.
+ */
+export function isReloadKey(e: Key, mac: boolean): boolean {
+  if (e.key === "F5") return true;
+  if (e.altKey || chordLetter(e) !== "r") return false;
+  return e.ctrlKey || (mac && e.metaKey);
+}
+
+/**
  * One line of the shortcut list the UI shows (Settings, the filter tooltip). An entry with an
  * `action` is a key chord that `routeKey` maps; the others are tree gestures that the tree handles
  * itself and only carry display text. `shortcutEvent` builds the event `routeKey` sees for a
