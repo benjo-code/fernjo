@@ -232,6 +232,17 @@ describe("OverwriteDialog and the keyboard", () => {
     expect(press({ key: "Enter" }).defaultPrevented).toBe(false);
   });
 
+  test("shows the preselected answer, also after a click led here", async () => {
+    // :focus-visible alone stays invisible when the focus is moved after a mouse click
+    const src = (await import("./OverwriteDialog.svelte?raw")).default;
+    const css = src.slice(src.indexOf("<style>"));
+    const at = css.indexOf(".answers .btn:focus {");
+    expect(at).toBeGreaterThan(-1);
+    const rule = css.slice(at, css.indexOf("}", at));
+    expect(rule).toMatch(/outline:\s*1px solid var\(--color-focus\)/);
+    expect(rule).toMatch(/outline-offset:\s*-1px/);
+  });
+
   test("a click beside it moves the focus nowhere", async () => {
     const s = await setup();
     await s.job(1, ask(1));

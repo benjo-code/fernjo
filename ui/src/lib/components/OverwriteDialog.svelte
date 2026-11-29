@@ -165,4 +165,10 @@
     gap: var(--space-3);
     margin-top: var(--space-5);
   }
+
+  /* the focused answer is what Enter presses, so it also shows when a click led here */
+  .answers .btn:focus {
+    outline: 1px solid var(--color-focus);
+    outline-offset: -1px;
+  }
 </style>
