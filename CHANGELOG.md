@@ -19,7 +19,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versio
 ### Fixed
 
 - Importing a password-protected mRemoteNG file now works, also with letters such as ä, é or ß in the password; fernjo refused such a file as having a wrong key, even with the right one.
-- F5 and Ctrl+R (Cmd+R on macOS) no longer reload the app, which ended every session, when they are pressed outside a terminal or remote desktop. Inside those, the keys go to the shell or the remote machine as before.
+- F5 and Ctrl+R (Cmd+R on macOS) no longer reload the app, which ended every session, when they are pressed outside a terminal or remote desktop. Inside those, the keys go to the shell or the remote machine as before. Ctrl+Shift+R (Cmd+R on macOS), which a terminal does nothing with, no longer reloads the app from there either.
 
 ## [0.4.0] - 2026-11-28
 

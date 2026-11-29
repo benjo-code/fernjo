@@ -268,27 +268,54 @@ test("reload_keys_in_the_file_list_are_swallowed_and_refresh_it_once", async () 
   await swallowed(grid, "file list");
 });
 
-test("a_terminal_and_a_remote_desktop_keep_the_reload_keys", async () => {
-  await start();
+/** Stand-ins for a focused terminal and a focused remote desktop. */
+function terminalAndRemoteDesktop() {
   const outside = document.createElement("div");
   outside.innerHTML =
     '<div class="xterm"><textarea></textarea></div>' +
     "<div data-remote-desktop><canvas></canvas></div>";
   document.body.append(outside);
-  for (const el of [outside.querySelector("textarea")!, outside.querySelector("canvas")!]) {
-    for (const init of RELOAD_KEYS) expect(await pressed(el, init)).toBe(false);
+  return { shell: outside.querySelector("textarea")!, desktop: outside.querySelector("canvas")! };
+}
+
+test("a_terminal_keeps_the_reload_keys_it_turns_into_input", async () => {
+  await start();
+  const { shell } = terminalAndRemoteDesktop();
+  const typed = RELOAD_KEYS.filter((init) => !(init.ctrlKey && init.shiftKey));
+  for (const init of typed) expect(await pressed(shell, init), JSON.stringify(init)).toBe(false);
+});
+
+test("ctrl_shift_r_in_a_terminal_is_swallowed_because_xterm_would_let_the_page_reload", async () => {
+  await start();
+  const { shell } = terminalAndRemoteDesktop();
+  await swallowed(shell, "terminal", [{ key: "R", ctrlKey: true, shiftKey: true }]);
+});
+
+test("a_remote_desktop_keeps_every_reload_key", async () => {
+  await start();
+  const { desktop } = terminalAndRemoteDesktop();
+  for (const init of RELOAD_KEYS) {
+    expect(await pressed(desktop, init), JSON.stringify(init)).toBe(false);
   }
 });
 
+const COMMAND_R: KeyboardEventInit[] = [
+  { key: "r", metaKey: true },
+  { key: "R", metaKey: true, shiftKey: true },
+];
+
 test("cmd_r_is_swallowed_on_macos_only", async () => {
   await start();
-  const keys = [
-    { key: "r", metaKey: true },
-    { key: "R", metaKey: true, shiftKey: true },
-  ];
-  for (const init of keys) expect(await pressed(document.body, init)).toBe(false);
+  const { shell, desktop } = terminalAndRemoteDesktop();
+  for (const el of [document.body, shell]) {
+    for (const init of COMMAND_R) expect(await pressed(el, init)).toBe(false);
+  }
   vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
-  await swallowed(document.body, "macOS", keys);
+  await swallowed(document.body, "macOS", COMMAND_R);
+  await swallowed(shell, "macOS terminal", COMMAND_R);
+  for (const init of COMMAND_R) expect(await pressed(desktop, init)).toBe(false);
+  // Ctrl+R stays the shell's history search there too
+  expect(await pressed(shell, { key: "r", ctrlKey: true })).toBe(false);
 });
 
 test("the_vault_view_takes_the_files_with_it", async () => {

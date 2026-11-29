@@ -270,14 +270,19 @@
 
   /**
    * F5 and Ctrl+R load the page again in the web view, which ends every session: they are swallowed
-   * everywhere but in a terminal and a remote desktop, which have their own use for them (Ctrl+R
-   * searches a shell's history). In the capture phase, so that a component which keeps a key to
-   * itself (a dialog, the tree's rename field) cannot let one through.
+   * everywhere but in a remote desktop, which sends them on, and in a terminal the ones it turns
+   * into input (F5, and Ctrl+R, which searches a shell's history). Ctrl+Shift+R and Cmd+R give a
+   * terminal no input, so it would let the page reload: those are swallowed there too. In the
+   * capture phase, so that a component which keeps a key to itself (a dialog, the tree's rename
+   * field) cannot let one through.
    */
   function onreloadkey(e: KeyboardEvent) {
+    const mac = isMac();
     const target = e.target instanceof Element ? e.target : null;
-    if (target?.closest(".xterm, [data-remote-desktop]")) return;
-    if (isReloadKey(e, isMac())) e.preventDefault();
+    if (target?.closest("[data-remote-desktop]") || !isReloadKey(e, mac)) return;
+    const typed = e.key === "F5" || (!e.shiftKey && !(mac && e.metaKey));
+    if (typed && target?.closest(".xterm")) return;
+    e.preventDefault();
   }
 
   /**

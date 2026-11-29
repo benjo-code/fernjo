@@ -200,7 +200,7 @@ Job snapshots travel on the session's existing channel as a new event kind. The 
 - Transfer list below the file list: what, progress, cancel, the report, "Clear finished". The overwrite question appears on its job.
 - An action on entries carries the listing id they were chosen in, so an old index is never applied to a newer listing. While a rename or new-folder dialog, the delete confirmation or a menu is open, the panel does not refresh by itself (**call**).
 - A new overwrite question takes the focus, on Skip, only when the focus is already in the panel; from the terminal an Enter meant for the shell must not answer it (**call**).
-- F5, Ctrl+R and, on macOS, Cmd+R, with or without Shift, do not reload the app anywhere outside a terminal or a remote desktop, with or without a panel; those two keep the keys. F5 in the panel and its menu refreshes, as does Ctrl or Cmd+R in the list (**call**).
+- F5, Ctrl+R and, on macOS, Cmd+R, with or without Shift, do not reload the app anywhere outside a terminal or a remote desktop, with or without a panel. A remote desktop keeps the keys; a terminal keeps F5 and Ctrl+R, while Ctrl+Shift+R and Cmd+R, which give it no input, are blocked there too. F5 in the panel and its menu refreshes, as does Ctrl or Cmd+R in the list (**call**).
 - A tab with a transfer that waits or runs shows a small mark, another one while a question waits for an answer; the Files button shows it too while the panel of the tab in front is closed. The mark takes no focus (**call**).
 - Errors are sentences that say what to do next. An answer or cancel for a question or transfer that is gone already is not shown as an error (**call**).
 
