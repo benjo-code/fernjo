@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from "svelte";
+  import type { FilesStore } from "../files.svelte";
   import type { SessionStore, Tab } from "../sessions.svelte";
   import { isMac, shortcutFor, shortcutKeys } from "../shortcuts";
   import type { Protocol } from "../types";
@@ -14,6 +15,7 @@
     filesEnabled = false,
     filesOpen = false,
     onfiles = () => {},
+    files,
     mac = isMac(),
   }: {
     sessions: SessionStore;
@@ -25,8 +27,16 @@
     filesEnabled?: boolean;
     filesOpen?: boolean;
     onfiles?: () => void;
+    /** Knows whether closing a tab would stop transfers. */
+    files?: FilesStore;
     mac?: boolean;
   } = $props();
+
+  const closeDetail = $derived(
+    sessions.closeRequest && files?.unfinished(sessions.closeRequest.id)
+      ? "The session ends. Transfers that are not finished are stopped."
+      : "The session ends.",
+  );
 
   const filesHint = $derived(
     `Show or hide files (${shortcutKeys(shortcutFor("toggleFiles")!, mac)})`,
@@ -278,7 +288,7 @@
 {#if sessions.closeRequest}
   <ConfirmDialog
     title={`Close “${sessions.closeRequest.title}”?`}
-    detail="The session ends."
+    detail={closeDetail}
     confirmLabel="Close"
     onConfirm={() => sessions.confirmClose()}
     onCancel={() => sessions.cancelClose()}

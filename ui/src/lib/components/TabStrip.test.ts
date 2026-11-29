@@ -1,7 +1,8 @@
 import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { FilesStore } from "../files.svelte";
 import { SessionStore, type Tab } from "../sessions.svelte";
-import { mockApi } from "../testing";
+import { mockApi, transferJob } from "../testing";
 import type { SessionState } from "../types";
 import TabStrip from "./TabStrip.svelte";
 
@@ -219,6 +220,35 @@ describe("TabStrip", () => {
     flushSync();
     expect(close).toHaveBeenCalledWith(tab.id);
     expect(sessions.tabs).toHaveLength(0);
+  });
+
+  test("closing a tab with transfers says they stop", () => {
+    const mock = mockApi();
+    const sessions = new SessionStore(
+      mock.api,
+      (id) => `Name ${id}`,
+      () => true,
+    );
+    const files = new FilesStore(mock.api, () => "sid");
+    sessions.open("a");
+    sessions.tabs[0]!.state = "connected";
+    const id = sessions.tabs[0]!.id;
+    files.job(id, transferJob(1, { state: "done" }));
+    mounted = mount(TabStrip, { target: document.body, props: { sessions, files } });
+    flushSync();
+    const detail = () => dialog()!.querySelector(".detail")?.textContent;
+    tabs()[0]!.querySelector<HTMLButtonElement>("button.close")!.click();
+    flushSync();
+    expect(detail()).toBe("The session ends.");
+    for (const state of ["waiting", "running"] as const) {
+      files.job(id, transferJob(2, { state }));
+      flushSync();
+      expect(detail()).toBe("The session ends. Transfers that are not finished are stopped.");
+    }
+    // the dialog is still open when the last one ends
+    files.job(id, transferJob(2, { state: "done" }));
+    flushSync();
+    expect(detail()).toBe("The session ends.");
   });
 
   test("closing_a_dropped_tab_does_not_ask", () => {

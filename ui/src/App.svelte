@@ -10,7 +10,7 @@
   import TabStrip from "./lib/components/TabStrip.svelte";
   import VaultManager from "./lib/components/VaultManager.svelte";
   import { startActivityHeartbeat } from "./lib/activity";
-  import { FilesStore } from "./lib/files.svelte";
+  import { dropTarget, FilesStore } from "./lib/files.svelte";
   import { ImportStore } from "./lib/import.svelte";
   import { OpenTabsStore } from "./lib/open-tabs.svelte";
   import { LayoutStore, SIDEBAR_DEFAULT } from "./lib/layout.svelte";
@@ -26,7 +26,7 @@
   import { RESEED_CONFIRM } from "./lib/sync-line";
   import { TerminalSettingsStore } from "./lib/terminal-settings.svelte";
   import { ThemeStore } from "./lib/theme.svelte";
-  import type { Api, Protocol, TerminalSettings } from "./lib/types";
+  import type { Api, DropNotice, Protocol, TerminalSettings } from "./lib/types";
   import { VaultStore } from "./lib/vault.svelte";
 
   let { api = tauriApi }: { api?: Api } = $props();
@@ -227,6 +227,30 @@
     if (inside) void tick().then(() => sessionArea?.focusTerminal(id));
   }
 
+  /** A dialog is open and owns the window. */
+  function modalOpen(): boolean {
+    return (
+      folderOpen ||
+      importOpen ||
+      sessions.closeRequest !== null ||
+      document.querySelector("[aria-modal='true']") !== null
+    );
+  }
+
+  // Files dropped on the window go to the server only from the panel that is seen: the one of the
+  // tab in front. Rust keeps the paths; a drop that is not used here expires there.
+  function onfilesdrop({ id, x, y }: DropNotice) {
+    const tabId = dropTarget(document.elementFromPoint(x, y));
+    if (tabId === null || tabId !== sessions.activeId || modalOpen()) return;
+    if (files.of(tabId).open) void files.uploadDropped(tabId, id);
+  }
+
+  onMount(() => {
+    const listening = api.onFilesDrop(onfilesdrop);
+    // without the event there is no drop; the Upload button still works
+    return () => void listening.then((stop) => stop()).catch(() => {});
+  });
+
   let sidebar: Sidebar | undefined = $state();
 
   // Asks the manager to start on the new-credential form; a fresh token each time, so it also
@@ -252,8 +276,7 @@
    */
   function onkeydown(e: KeyboardEvent) {
     // a modal (settings, any confirm dialog) owns the keyboard; so does anything that handled the key
-    if (e.defaultPrevented || folderOpen || importOpen || sessions.closeRequest) return;
-    if (document.querySelector("[aria-modal='true']")) return;
+    if (e.defaultPrevented || modalOpen()) return;
     const target = e.target instanceof Element ? e.target : null;
     const focus = target?.closest(".xterm")
       ? "terminal"
@@ -363,6 +386,7 @@
         {protocolOf}
         {filesEnabled}
         {filesOpen}
+        {files}
         onfiles={toggleFiles}
         onreconnectall={() => sessions.reconnectAll(ensureVault)}
       />

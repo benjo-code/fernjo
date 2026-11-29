@@ -1,7 +1,17 @@
 import { mount, unmount } from "svelte";
 import { afterEach, expect, test, vi } from "vitest";
 import App from "./App.svelte";
-import { apiError, conn, mockApi, preview, snapshot, syncStatus, vaultStatus } from "./lib/testing";
+import {
+  apiError,
+  conn,
+  mockApi,
+  preview,
+  remoteEntry,
+  remoteListing,
+  snapshot,
+  syncStatus,
+  vaultStatus,
+} from "./lib/testing";
 import type { Api, SessionEvent, TreeNode } from "./lib/types";
 
 const h = vi.hoisted(() => ({ made: [] as { calls: string[] }[] }));
@@ -535,4 +545,102 @@ test("a_join_closes_every_tab", async () => {
   expect(calls.syncJoin).toHaveLength(2);
   expect(tabs()).toHaveLength(0);
   expect(calls.closeSession).toEqual([["sid"]]);
+});
+
+// --- the file panel --------------------------------------------------------------------------
+
+const panel = () => document.querySelector<HTMLElement>("[data-files-panel]");
+
+/** Says what lies under the pointer; jsdom has no layout. */
+function under(el: Element | null) {
+  const at = vi.fn(() => el);
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: at });
+  return at;
+}
+
+async function startFiles() {
+  const mock = await start([conn("web-01"), conn("db-01")], {
+    openSession: async (node, onEvent) => {
+      queueMicrotask(() =>
+        onEvent({
+          kind: "state",
+          state: "connected",
+          detail: null,
+          exitStatus: null,
+          endedCleanly: false,
+        }),
+      );
+      return `sid-${node}`;
+    },
+    sftpOpen: async () => remoteListing([remoteEntry("index.html")], { listing: 4 }),
+    sftpUploadDropped: async () => 1,
+  });
+  doubleClick("web-01");
+  await settle();
+  return mock;
+}
+
+const filesChord = { key: "E", ctrlKey: true, shiftKey: true };
+
+test("the files shortcut opens the panel of the active SSH tab", async () => {
+  const { calls } = await startFiles();
+  doubleClick("db-01");
+  await settle();
+  expect(panel()).toBeNull();
+  const e = press(filesChord);
+  await settle();
+  expect(e.defaultPrevented).toBe(true);
+  expect(calls.sftpOpen).toEqual([["sid-db-01"]]);
+  expect(panel()!.textContent).toContain("index.html");
+});
+
+test("a drop on the visible panel uploads", async () => {
+  const s = await startFiles();
+  press(filesChord);
+  await settle();
+  const at = under(panel()!.querySelector('[role="grid"]'));
+  s.emitDrop({ id: 9, count: 2, x: 700, y: 80 });
+  await settle();
+  expect(at).toHaveBeenCalledWith(700, 80);
+  expect(s.calls.sftpUploadDropped).toEqual([["sid-web-01", 4, 9]]);
+});
+
+test("a drop elsewhere does nothing", async () => {
+  const s = await startFiles();
+  const drop = async (el: Element | null) => {
+    under(el);
+    s.emitDrop({ id: 9, count: 1, x: 1, y: 1 });
+    await settle();
+  };
+  // no panel is open
+  await drop(views()[0]!);
+  press(filesChord);
+  await settle();
+  const shown = panel()!;
+  // beside the panel, or outside the window
+  await drop(views()[0]!);
+  await drop(row("web-01"));
+  await drop(null);
+  // a panel that is not the active tab's
+  const stray = document.body.appendChild(document.createElement("div"));
+  stray.dataset.filesPanel = "no-such-tab";
+  await drop(stray);
+  // a modal is open
+  [...shown.querySelectorAll("button")]
+    .find((b) => b.textContent?.trim() === "New folder")!
+    .click();
+  await settle();
+  expect(document.querySelector("[aria-modal='true']")).not.toBeNull();
+  await drop(shown);
+  expect(s.calls.sftpUploadDropped).toEqual([]);
+});
+
+test("closing the app stops listening for drops", async () => {
+  let stopped = 0;
+  const mock = await start([], { onFilesDrop: async () => () => void stopped++ });
+  expect(mock.calls.onFilesDrop).toHaveLength(1);
+  unmount(app!);
+  app = null;
+  await settle();
+  expect(stopped).toBe(1);
 });

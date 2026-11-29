@@ -7,6 +7,7 @@
   import FileList from "./FileList.svelte";
   import Icon from "./Icon.svelte";
   import NameDialog from "./NameDialog.svelte";
+  import TransferList from "./TransferList.svelte";
 
   let {
     tabId,
@@ -314,6 +315,8 @@
   {:else if view.busy}
     <p class="state">Loading…</p>
   {/if}
+  <!-- also without a connection: what was cut off stays listed -->
+  <TransferList {tabId} {files} />
 </section>
 
 {#if menu}

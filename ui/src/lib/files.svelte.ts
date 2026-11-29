@@ -49,6 +49,11 @@ export interface EntryChoice {
   indices: number[];
 }
 
+/** The tab whose file panel is at this element (a drop position), or `null`. */
+export function dropTarget(at: Element | null): string | null {
+  return at?.closest("[data-files-panel]")?.getAttribute("data-files-panel") ?? null;
+}
+
 /** As many finished jobs as Rust keeps per tab; it drops the oldest without an event. */
 const MAX_FINISHED = 100;
 
