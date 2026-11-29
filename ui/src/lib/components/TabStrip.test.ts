@@ -332,7 +332,7 @@ describe("TabStrip", () => {
       expect(buttonMark()).toBeNull();
     });
 
-    test("an_open_panel_shows_its_question_itself", () => {
+    test("an_open_panel_leaves_the_files_button_unmarked", () => {
       const s = withFiles(true);
       s.job(s.front, { state: "running", question });
       expect(buttonMark()).toBeNull();

@@ -4,6 +4,7 @@
   import ConfirmDialog from "./lib/components/ConfirmDialog.svelte";
   import SettingsDialog from "./lib/components/SettingsDialog.svelte";
   import ImportDialog from "./lib/components/ImportDialog.svelte";
+  import OverwriteDialog from "./lib/components/OverwriteDialog.svelte";
   import PropertiesPanel from "./lib/components/PropertiesPanel.svelte";
   import SessionArea from "./lib/components/SessionArea.svelte";
   import Sidebar from "./lib/components/Sidebar.svelte";
@@ -503,6 +504,8 @@
 {#if importOpen}
   <ImportDialog store={importer} {vault} tree={store} {sync} onclose={() => (importOpen = false)} />
 {/if}
+
+<OverwriteDialog {files} titleOf={(id) => sessions.tabs.find((t) => t.id === id)?.title ?? ""} />
 
 <style>
   .shell {

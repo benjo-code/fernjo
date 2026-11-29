@@ -2,7 +2,7 @@ import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, expect, test, vi } from "vitest";
 import App from "./App.svelte";
 import { LAYOUT_KEY } from "./lib/layout.svelte";
-import { conn, mockApi, remoteEntry, remoteListing, vaultStatus } from "./lib/testing";
+import { conn, mockApi, remoteEntry, remoteListing, transferJob, vaultStatus } from "./lib/testing";
 import type { SessionEvent, SessionState } from "./lib/types";
 
 const terminal = vi.hoisted(() => ({ focused: 0 }));
@@ -76,7 +76,11 @@ async function start() {
     });
     await settle();
   };
-  return { ...mock, open, state };
+  const emit = async (at: number, event: SessionEvent) => {
+    handlers[at]!(event);
+    await settle();
+  };
+  return { ...mock, open, state, emit };
 }
 
 const files = () =>
@@ -348,4 +352,25 @@ test("the_splitter_resizes_the_panel_and_the_width_is_kept", async () => {
   splitter()!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
   await settle();
   expect(width()).toBe(before);
+});
+
+test("an_overwrite_question_pops_up_also_with_the_panel_closed_and_owns_the_keyboard", async () => {
+  const s = await start();
+  await s.open("web-01");
+  await s.state(0, "connected");
+  const question = { id: 1, name: "report.pdf", linkTarget: false };
+  await s.emit(0, { kind: "job", job: transferJob(1, { state: "running", question }) });
+  expect(panels()).toHaveLength(0);
+  const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+  expect(dialog.textContent).toContain("report.pdf");
+  expect(dialog.textContent).toContain("web-01");
+  // an app shortcut waits until the question is answered
+  await chord();
+  expect(panels()).toHaveLength(0);
+
+  [...dialog.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Skip")!.click();
+  await settle();
+  expect(s.calls.sftpAnswer).toEqual([["sid-1", 1, 1, "skip"]]);
+  await s.emit(0, { kind: "job", job: transferJob(1, { state: "done" }) });
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull();
 });

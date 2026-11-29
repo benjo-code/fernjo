@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { FilesStore } from "../files.svelte";
   import { formatSize } from "../files-text";
-  import type { OverwriteAnswer, TransferJob } from "../types";
+  import type { TransferJob } from "../types";
   import Icon from "./Icon.svelte";
 
   let { tabId, files }: { tabId: string; files: FilesStore } = $props();
@@ -9,14 +9,6 @@
   const jobs = $derived(files.of(tabId).jobs);
   const unfinished = (job: TransferJob) => job.state === "waiting" || job.state === "running";
   const anyFinished = $derived(jobs.some((job) => !unfinished(job)));
-
-  const ANSWERS: [OverwriteAnswer, string][] = [
-    ["replace", "Replace"],
-    ["skip", "Skip"],
-    ["replaceAll", "Replace all"],
-    ["skipAll", "Skip all"],
-    ["cancel", "Cancel"],
-  ];
 
   /** How far a running job is: items for a delete, else bytes; `max` 0 while that is unknown. */
   function progressOf(job: TransferJob): { done: number; max: number; text: string } {
@@ -35,41 +27,10 @@
 
   const problemsOf = (job: TransferJob) => job.report.length + job.moreLines;
   const counted = (n: number) => (n === 1 ? "1 problem" : `${n} problems`);
-
-  let root = $state<HTMLElement>();
-
-  /**
-   * A question that appears takes the focus (on Skip) only from inside the panel: pulled out of the
-   * terminal, an Enter meant for the shell would answer it. A field being typed in keeps it too.
-   */
-  function asked(node: HTMLElement) {
-    const panel = node.closest("[data-files-panel]") ?? root;
-    const active = document.activeElement;
-    if (panel?.contains(active) && !active?.matches("input, textarea")) {
-      node.querySelector<HTMLElement>('[data-answer="skip"]')?.focus({ preventScroll: true });
-    }
-    node.scrollIntoView?.({ block: "nearest" });
-  }
-
-  function answer(e: MouseEvent, job: TransferJob, question: number, chosen: OverwriteAnswer) {
-    // the second click of a double click would answer a question that only just appeared
-    if (e.detail > 1) return;
-    const button = e.currentTarget as HTMLElement;
-    // the buttons go with the answer; the focus waits on the job, so the next question gets it
-    if (button.contains(document.activeElement)) {
-      button.closest<HTMLElement>("[data-job]")?.focus({ preventScroll: true });
-    }
-    void files.answer(tabId, job.id, question, chosen);
-  }
-
-  /** A held Enter must not answer one question after the other. */
-  function onanswerkeydown(e: KeyboardEvent) {
-    if (e.key === "Enter" && e.repeat) e.preventDefault();
-  }
 </script>
 
 {#if jobs.length > 0}
-  <section bind:this={root} class="transfers" aria-label="Transfers">
+  <section class="transfers" aria-label="Transfers">
     <div class="head">
       <span class="heading">Transfers</span>
       {#if anyFinished}
@@ -80,7 +41,7 @@
     </div>
     <ul class="jobs">
       {#each jobs as job (job.id)}
-        <li class="job" data-job={job.id} tabindex="-1">
+        <li class="job" data-job={job.id}>
           <div class="line">
             <span class="label">{job.label}</span>
             {#if unfinished(job)}
@@ -139,29 +100,8 @@
             {/if}
           {/if}
           {#if job.question}
-            {@const question = job.question}
-            {#key question.id}
-              <div class="question" role="alert" data-question use:asked>
-                <p>
-                  {question.linkTarget
-                    ? `“${question.name}” is a link. The file it points to will be replaced.`
-                    : `“${question.name}” already exists.`}
-                </p>
-                <div class="answers">
-                  {#each ANSWERS as [chosen, label] (chosen)}
-                    <button
-                      type="button"
-                      class="tool"
-                      data-answer={chosen}
-                      onkeydown={onanswerkeydown}
-                      onclick={(e) => answer(e, job, question.id, chosen)}
-                    >
-                      {label}
-                    </button>
-                  {/each}
-                </div>
-              </div>
-            {/key}
+            <!-- asked in the middle of the window (OverwriteDialog) -->
+            <p class="waiting">Waiting for your answer</p>
           {/if}
         </li>
       {/each}
@@ -330,22 +270,7 @@
     user-select: text;
   }
 
-  .question {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-    padding: var(--space-3);
-    /* scrolled into view, it stays clear of the sticky head */
-    scroll-margin-top: calc(var(--space-6) + var(--space-3));
-    background: var(--color-surface);
-    border: 1px solid var(--color-border-strong);
-    border-radius: var(--radius-sm);
-    overflow-wrap: anywhere;
-  }
-
-  .answers {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-3);
+  .waiting {
+    font-weight: var(--weight-medium);
   }
 </style>

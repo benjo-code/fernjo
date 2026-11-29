@@ -46,7 +46,6 @@ async function setup(inPanel = false) {
 const item = (id: number) => document.querySelector<HTMLElement>(`[data-job="${id}"]`)!;
 const text = (id: number) => item(id).textContent!.replace(/\s+/g, " ").trim();
 const progress = (id: number) => item(id).querySelector("progress");
-const question = () => document.querySelector<HTMLElement>("[data-question]");
 const buttons = (root: ParentNode = document) => [
   ...root.querySelectorAll<HTMLButtonElement>("button"),
 ];
@@ -59,13 +58,6 @@ async function click(el: Element, init: MouseEventInit = {}) {
   el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...init }));
   await settle();
 }
-
-const ask = (id: number, partial: Partial<TransferJob> = {}, linkTarget = false) =>
-  ({
-    state: "running",
-    question: { id, name: "report.pdf", linkTarget },
-    ...partial,
-  }) satisfies Partial<TransferJob>;
 
 describe("TransferList", () => {
   test("shows nothing without jobs", async () => {
@@ -116,40 +108,18 @@ describe("TransferList", () => {
     expect(button("Cancel Upload 3 items")).toBeUndefined();
   });
 
-  test("asks about overwriting and sends the answer", async () => {
+  test("says that a job waits for an answer; the question itself is asked elsewhere", async () => {
     const s = await setup();
-    await s.job(1, ask(7));
-    const box = question()!;
-    expect(box.getAttribute("role")).toBe("alert");
-    expect(box.querySelector("p")!.textContent?.trim()).toBe("“report.pdf” already exists.");
-    expect(buttons(box).map((b) => b.textContent?.trim())).toEqual([
-      "Replace",
-      "Skip",
-      "Replace all",
-      "Skip all",
-      "Cancel",
-    ]);
-    const answers = ["replace", "skip", "replaceAll", "skipAll", "cancel"];
-    for (const [at] of answers.entries()) {
-      await s.job(1, ask(10 + at));
-      await click(buttons(question()!)[at]!);
-    }
-    expect(s.calls.sftpAnswer).toEqual(answers.map((a, at) => ["sid", 1, 10 + at, a]));
-
-    // the second click of a double click must not answer the next question
-    await click(button("Replace", question()!)!, { detail: 2 });
-    expect(s.calls.sftpAnswer).toHaveLength(5);
+    await s.job(1, {
+      state: "running",
+      question: { id: 7, name: "report.pdf", linkTarget: false },
+    });
+    expect(text(1)).toContain("Waiting for your answer");
+    expect(text(1)).not.toContain("report.pdf");
+    expect(buttons(item(1)).map((b) => b.getAttribute("aria-label"))).toEqual(["Cancel Upload 1"]);
 
     await s.job(1, { state: "running" });
-    expect(question()).toBeNull();
-  });
-
-  test("warns when a link target is replaced", async () => {
-    const s = await setup();
-    await s.job(1, ask(1, {}, true));
-    expect(question()!.querySelector("p")!.textContent?.trim()).toBe(
-      "“report.pdf” is a link. The file it points to will be replaced.",
-    );
+    expect(text(1)).not.toContain("Waiting for your answer");
   });
 
   test("lists the report and clears finished jobs", async () => {
@@ -187,64 +157,7 @@ describe("TransferList", () => {
   });
 });
 
-describe("the question in the panel", () => {
-  const grid = () => document.querySelector<HTMLElement>('[role="grid"]')!;
-  const skip = () => button("Skip", question()!)!;
-
-  test("takes the focus on Skip when the focus is in the panel, also for the next one", async () => {
-    const s = await setup(true);
-    grid().focus();
-    await s.job(1, ask(1));
-    expect(document.activeElement).toBe(skip());
-
-    // answered from the keyboard: the focus stays in the panel for the next question
-    const replace = button("Replace", question()!)!;
-    replace.focus();
-    await click(replace);
-    expect(document.activeElement).toBe(item(1));
-    await s.job(1, { state: "running" });
-    await s.job(1, ask(2));
-    expect(document.activeElement).toBe(skip());
-
-    // a held Enter does not answer the one that follows
-    const held = new KeyboardEvent("keydown", {
-      key: "Enter",
-      repeat: true,
-      bubbles: true,
-      cancelable: true,
-    });
-    skip().dispatchEvent(held);
-    expect(held.defaultPrevented).toBe(true);
-
-    // one question right after the other, without a state without one in between
-    await click(skip());
-    await s.job(1, ask(3));
-    expect(document.activeElement).toBe(skip());
-  });
-
-  test("leaves the focus outside the panel where it is", async () => {
-    const s = await setup(true);
-    // stands for the terminal: an Enter meant for the shell must not answer the question
-    const outside = document.body.appendChild(document.createElement("textarea"));
-    outside.focus();
-    await s.job(1, ask(1));
-    expect(question()).not.toBeNull();
-    expect(document.activeElement).toBe(outside);
-
-    // a click that moves no focus (WebKit does not focus buttons) takes none either
-    await click(button("Skip", question()!)!);
-    expect(document.activeElement).toBe(outside);
-  });
-
-  test("does not take the focus from a field being typed in", async () => {
-    const s = await setup(true);
-    await click(button("Type a path")!);
-    const field = document.querySelector<HTMLInputElement>('[aria-label="Folder path"]')!;
-    expect(document.activeElement).toBe(field);
-    await s.job(1, ask(1));
-    expect(document.activeElement).toBe(field);
-  });
-
+describe("the transfers in the panel", () => {
   test("jobs stay listed after a disconnect", async () => {
     const s = await setup(true);
     await s.job(1, { state: "failed", error: "The session has ended." });
