@@ -200,7 +200,7 @@ Job snapshots travel on the session's existing channel as a new event kind. The 
 - Transfer list below the file list: what, progress, cancel, the report, "Clear finished". The overwrite question appears on its job.
 - An action on entries carries the listing id they were chosen in, so an old index is never applied to a newer listing. While a rename or new-folder dialog, the delete confirmation or a menu is open, the panel does not refresh by itself (**call**).
 - A new overwrite question takes the focus, on Skip, only when the focus is already in the panel; from the terminal an Enter meant for the shell must not answer it (**call**).
-- While the panel is shown, F5 outside the terminal never reloads the app; in the list and its menu it refreshes (**call**).
+- While the panel is shown, F5 outside the terminal does not reload the app; in the list and its menu it refreshes (**call**). Exception: while a node is renamed in the tree, the inline editor keeps every key to itself, so F5 there still reloads the app and ends the sessions.
 - Errors are sentences that say what to do next.
 
 ### Limits
