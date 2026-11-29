@@ -88,6 +88,7 @@ On a connected SSH tab, the "Files" button at the end of the tab strip opens a p
 
 - Upload with "Upload…" (files or a folder) or by dropping them onto the panel. Select entries and choose "Download", or double-click a file, then pick the folder to save to.
 - Nothing is overwritten without asking. Items that were skipped, renamed or could not be copied are listed with the transfer.
+- A small mark on the tab, and on the "Files" button while the panel is closed, shows that a transfer runs or waits for your answer.
 - Downloads never follow links on the server. Files are not resumed or synchronised, and times are not copied.
 - Deleting a folder deletes everything inside and cannot be undone.
 - A transfer that is cut off by a crash, a lost connection or a log out can leave a file ending in `.fernjo-part` behind. It is usually an incomplete copy you can delete (but see the next point).
@@ -112,7 +113,7 @@ Plain Ctrl+letter and Alt+letter always go to the shell. App shortcuts are Ctrl+
 | Select several connections (tree) | Ctrl+click | Cmd+click |
 | Select a range (tree) | Shift+click | Shift+click |
 
-Copy and paste only apply while the terminal has focus; elsewhere the page keeps its normal behaviour. In a remote desktop (RDP tab) only full screen and Ctrl+Tab belong to fernjo; every other key goes to the remote machine.
+Copy and paste only apply while the terminal has focus; elsewhere the page keeps its normal behaviour, except that F5 and Ctrl+R (Cmd+R on macOS) do not reload the app, which would end every session (in the file panel they refresh the folder). In a remote desktop (RDP tab) only full screen and Ctrl+Tab belong to fernjo; every other key goes to the remote machine.
 
 ## Setup
 

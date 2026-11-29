@@ -87,7 +87,7 @@ The icons in the sketch are placeholders; the UI uses its own `Icon` set and the
 
 ### Channel
 
-The SFTP channel opens the first time the panel is opened on a connected tab: a session channel, subsystem `sftp`, both bounded by the connect timeout. One per session; if it ends while the connection lives, the next panel action opens it again. A refused subsystem answers `sftp_unavailable`: "This server does not offer file access (SFTP)."
+The SFTP channel opens the first time the panel is opened on a connected tab: a session channel, subsystem `sftp`, both bounded by the connect timeout. One per session; if it ends while the connection lives, the next panel action opens it again. A refused subsystem answers `sftp_unavailable`: "This server does not offer file access (SFTP)." So does a server that accepts the subsystem and then ends the channel, or sends something else, instead of the SFTP greeting (no `sftp-server` program, a shell startup file that prints); a greeting that does not come answers `sftp_timeout` (**call**).
 
 `russh-sftp` never gets the SSH channel itself. It talks to an in-memory pipe, and two tasks of fernjo's copy between the pipe and the channel. fernjo can stop both at any moment; stopping them releases both halves of the channel, so the connection never waits for a reader that is gone. They are stopped when the SFTP client reports its session as ended, on a timeout, when the SFTP channel is closed and when the session ends (**call**).
 
@@ -150,7 +150,7 @@ Reading a folder for the panel:
 | Windows: reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9`, `COM¹²³`, `LPT¹²³`, `CONIN$`, `CONOUT$`, with or without extension) | prefixed with `_` |
 | not valid UTF-8 | Linux keeps the bytes; Windows and macOS replace them |
 | longer than the platform allows | skipped |
-| two names of one job that mean the same file to this file system (equal, differing only in letter case on Windows and macOS, or only in Unicode form on macOS) | the later one gets ` (2)`, ` (3)`, … |
+| two names of one job that mean the same file to this file system (equal, differing only in letter case on Windows and macOS, or only in Unicode form on macOS) | the later one gets ` (2)`, ` (3)`, …; such a number only ever takes a free name: what is already there under it is passed over to the next number, never asked about, replaced or merged into (**call**: the server did not send that name) |
 | direction override and isolate characters U+202A–U+202E and U+2066–U+2069 (the marks U+061C, U+200E and U+200F stay) | replaced by `_` (**call**: a name must not pose as another file type) |
 | an entry already there whose name on disk differs from the wanted one by more than letter case (macOS: or Unicode form), for example a Windows 8.3 short name | never replaced or merged into: the download gets the next free ` (n)` name and a report line; if the folder cannot be read to find that out, the item fails (**call**) |
 
@@ -187,7 +187,7 @@ Commands (they count in the three-places rule and the no-secret guard): open the
 
 Job snapshots travel on the session's existing channel as a new event kind. The ack flow control of the terminal does not apply: file bytes never reach the webview; the limits above bound the transfers. This replaces the roadmap's "same flow control and input budget as the terminal" and is recorded as a scope change.
 
-**Drop.** Rust takes the paths from the window's drag-and-drop event and keeps one pending drop (consumed once, gone after 30 s and on a page load). It tells the UI the drop's id, the number of items and the position. Tauri calls the position physical, but only Windows reports physical pixels; macOS and Linux report logical ones, so Rust converts per platform before it tells the UI. The UI accepts it only when the position lies on the file panel of the visible tab, and then names that tab, listing and drop id. A drop anywhere else does nothing. Limits: Tauri also delivers its own drag events, with paths, to the webview; and a compromised page could send a pending drop to another folder or connected tab. Neither lets it choose a local file the user did not drop.
+**Drop.** Rust takes the paths from the window's drag-and-drop event and keeps one pending drop (consumed once, gone after 30 s and on a page load). Only absolute paths count as files, because Linux passes a dropped link that names no file on as a relative "path"; a drop with none is ignored (**call**). It tells the UI the drop's id, the number of items and the position. Tauri calls the position physical, but only Windows reports physical pixels; macOS and Linux report logical ones, so Rust converts per platform before it tells the UI. The UI accepts it only when the position lies on the file panel of the visible tab, and then names that tab, listing and drop id. A drop anywhere else does nothing. Limits: Tauri also delivers its own drag events, with paths, to the webview; and a compromised page could send a pending drop to another folder or connected tab. Neither lets it choose a local file the user did not drop.
 
 ### UI
 
@@ -196,12 +196,13 @@ Job snapshots travel on the session's existing channel as a new event kind. The 
 - The panel sits right of the terminal, resizable with `Splitter` (width kept with the other layout sizes; it never leaves the terminal less than a usable minimum). Open or closed is per tab and not stored (**call**).
 - Header: Up, Refresh, the path (breadcrumb, click to type), Upload…, Download, New folder.
 - List with Name, Size, Modified, sortable. Selection as in the tree (click, Ctrl or Cmd+click, Shift+click and Shift+arrows).
-- Double-click or Enter opens a folder (or a link to one) and downloads a file (**call**). Keys in the list: arrows, Backspace (up), F2, Delete, F5, Ctrl or Cmd+A. Context menu with the same actions. Plain Ctrl+letter keeps belonging to the shell while the terminal has the focus.
+- Double-click or Enter opens a folder (or a link to one) and downloads a file (**call**). Keys in the list: arrows, Backspace (up), F2, Delete, F5, Ctrl or Cmd+R (refresh), Ctrl or Cmd+A. A held Enter acts once, and a tab has one download or upload dialog at a time (**call**). Context menu with the same actions. Plain Ctrl+letter keeps belonging to the shell while the terminal has the focus.
 - Transfer list below the file list: what, progress, cancel, the report, "Clear finished". The overwrite question appears on its job.
 - An action on entries carries the listing id they were chosen in, so an old index is never applied to a newer listing. While a rename or new-folder dialog, the delete confirmation or a menu is open, the panel does not refresh by itself (**call**).
 - A new overwrite question takes the focus, on Skip, only when the focus is already in the panel; from the terminal an Enter meant for the shell must not answer it (**call**).
-- While the panel is shown, F5 outside the terminal does not reload the app; in the list and its menu it refreshes (**call**). Exception: while a node is renamed in the tree, the inline editor keeps every key to itself, so F5 there still reloads the app and ends the sessions.
-- Errors are sentences that say what to do next.
+- F5, Ctrl+R and, on macOS, Cmd+R, with or without Shift, do not reload the app anywhere outside a terminal or a remote desktop, with or without a panel; those two keep the keys. F5 in the panel and its menu refreshes, as does Ctrl or Cmd+R in the list (**call**).
+- A tab with a transfer that waits or runs shows a small mark, another one while a question waits for an answer; the Files button shows it too while the panel of the tab in front is closed. The mark takes no focus (**call**).
+- Errors are sentences that say what to do next. An answer or cancel for a question or transfer that is gone already is not shown as an error (**call**).
 
 ### Limits
 
