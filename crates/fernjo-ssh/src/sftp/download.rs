@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tokio::io::AsyncWriteExt;
 
 use super::client::OpenHandle;
-use super::job::{COMMIT_ATTEMPTS, NUMBER_ATTEMPTS, Overwrites, Renamed, Stop, shown};
+use super::job::{COMMIT_ATTEMPTS, NUMBER_ATTEMPTS, Overwrites, Renamed, Side, Stop, shown};
 use super::target::{
     Approval, Blocked, Committed, Found, Identity, Listings, TempFile, check_folders, child,
     commit, create_temp, look,
@@ -197,7 +197,7 @@ impl<'a, H: JobHooks> Job<'a, H> {
         }
         let why = match name.renamed {
             None if name.given == name.local => "the name cannot be used as it is on this device",
-            renamed => Renamed::why(renamed),
+            renamed => Renamed::why(renamed, Side::Here),
         };
         let given = shown(&name.given);
         self.tell(remote, &format!("saved as \"{given}\", because {why}."));

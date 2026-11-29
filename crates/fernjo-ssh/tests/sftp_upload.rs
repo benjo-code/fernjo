@@ -97,7 +97,7 @@ fn assert_line(outcome: &Outcome, words: &[&str]) {
 
 /// Waits for what a task of its own does on the server.
 async fn eventually(what: &str, done: impl Fn() -> bool) {
-    timeout(WAIT, async {
+    timeout(Duration::from_secs(20), async {
         while !done() {
             sleep(Duration::from_millis(10)).await;
         }
@@ -274,6 +274,35 @@ async fn all_permission_bits_are_set_exactly() {
     assert_clean(&outcome);
     assert_eq!(control.mode("/up/tool"), Some(0o6751));
     assert!(control.changes().iter().any(|c| c.starts_with("fsetstat")));
+}
+
+#[tokio::test]
+async fn a_replacement_is_private_while_it_is_written() {
+    let big = generated(BIG);
+    for old in [0o6751, 0o1777, 0o644, 0o444, 0o070] {
+        let dir = local(&[("tool", &big)]);
+        let during: Arc<OnceLock<u32>> = Arc::default();
+        let noted = during.clone();
+        let (hooks, seen) = during_transfer(move |control| {
+            let part = format!("/up/{}", parts(control)[0]);
+            noted.set(control.mode(part).unwrap()).unwrap();
+        });
+        let fake = server().file("/up/tool", "old").mode("/up/tool", old);
+        let (client, control) = start_seen(fake, &seen).await;
+        let hooks = hooks.answers([Overwrite::Replace]);
+
+        let outcome = run(&client, &under(&dir, &["tool"]), &hooks).await;
+
+        assert_clean(&outcome);
+        assert_eq!(control.asked_modes(), [Some(old & 0o700)], "{old:o}");
+        assert_eq!(during.get(), Some(&(old & 0o700)), "{old:o}");
+        assert_eq!(control.mode("/up/tool"), Some(old), "{old:o}");
+    }
+    // A new file is left to the server.
+    let dir = local(&[("new", b"new")]);
+    let (client, control) = start(server(), short()).await;
+    assert_clean(&run(&client, &under(&dir, &["new"]), &Hooks::new()).await);
+    assert_eq!(control.asked_modes(), [None]);
 }
 
 #[tokio::test]
@@ -901,34 +930,95 @@ async fn a_link_that_appears_during_the_upload_is_not_written_through() {
     assert_eq!(control.mode("/up/file"), Some(0o777));
 }
 
+/// Makes the folder "/up/d" a link to "/data" while a question is open.
+struct Swapping {
+    hooks: Hooks,
+    control: Seen,
+}
+
+impl Swapping {
+    fn answering(answer: Overwrite) -> Self {
+        Self {
+            hooks: Hooks::new().answers([answer]),
+            control: Seen::default(),
+        }
+    }
+}
+
+impl JobHooks for Swapping {
+    fn progress(&self, now: &Progress) {
+        self.hooks.progress(now);
+    }
+    fn ask_overwrite(&self, question: OverwriteQuestion) -> impl Future<Output = Overwrite> + Send {
+        let control = self.control.get().expect("set before the job runs");
+        control.put_link("/up/d", "/data");
+        control.put_file("/data/file", b"elsewhere");
+        self.hooks.ask_overwrite(question)
+    }
+    fn cancel(&self) -> &Cancel {
+        self.hooks.cancel()
+    }
+}
+
+#[tokio::test]
+async fn a_folder_swapped_during_a_question_gets_nothing_later_either() {
+    for answer in [Overwrite::Replace, Overwrite::Skip] {
+        // In the order of the names: "a" asks, then come "b", "sub", "y" and "z". Where the
+        // link leads, there is a folder "sub" and a file "z", and no "y".
+        let dir = local(&[
+            ("d/a", b"a"),
+            ("d/b", b"b"),
+            ("d/sub/c", b"c"),
+            ("d/y/c", b"c"),
+            ("d/z", b"z"),
+        ]);
+        let hooks = Swapping::answering(answer);
+        let fake = server()
+            .file("/up/d/a", "old")
+            .dir("/data/sub")
+            .file("/data/z", "elsewhere");
+        let (client, control) = start_seen(fake, &hooks.control).await;
+
+        let outcome = run(&client, &under(&dir, &["d"]), &hooks).await;
+
+        assert_eq!(outcome.ending, Ending::Done);
+        assert!(control.changes().is_empty(), "{:?}", control.changes());
+        let lines = &outcome.report.lines;
+        // Nothing found through the link is asked about.
+        assert_eq!(hooks.hooks.questions().len(), 1, "{answer:?}");
+        assert_eq!(lines.len(), 5, "{answer:?}: {lines:?}");
+        for (line, name) in lines.iter().zip(["d/a", "d/b", "d/sub", "d/y", "d/z"]) {
+            assert!(line.contains(name), "{lines:?}");
+        }
+        for line in &lines[1..] {
+            assert!(line.contains("took the place of its folder"), "{line}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_question_deeper_down_has_the_folders_above_checked_again() {
+    let dir = local(&[("d/sub/c", b"c"), ("d/z", b"z")]);
+    let hooks = Swapping::answering(Overwrite::Skip);
+    let fake = server().file("/up/d/sub/c", "old").dir("/data");
+    let (client, control) = start_seen(fake, &hooks.control).await;
+
+    let outcome = run(&client, &under(&dir, &["d"]), &hooks).await;
+
+    assert_eq!(outcome.ending, Ending::Done);
+    assert!(control.changes().is_empty(), "{:?}", control.changes());
+    let lines = &outcome.report.lines;
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[1].contains("took the place of its folder"),
+        "{lines:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_folder_swapped_for_a_link_during_a_question_gets_nothing() {
-    struct Swapping {
-        hooks: Hooks,
-        control: Seen,
-    }
-    impl JobHooks for Swapping {
-        fn progress(&self, now: &Progress) {
-            self.hooks.progress(now);
-        }
-        fn ask_overwrite(
-            &self,
-            question: OverwriteQuestion,
-        ) -> impl Future<Output = Overwrite> + Send {
-            let control = self.control.get().expect("set before the job runs");
-            control.put_link("/up/d", "/data");
-            control.put_file("/data/file", b"elsewhere");
-            self.hooks.ask_overwrite(question)
-        }
-        fn cancel(&self) -> &Cancel {
-            self.hooks.cancel()
-        }
-    }
     let dir = local(&[("d/file", b"new")]);
-    let hooks = Swapping {
-        hooks: Hooks::new().answers([Overwrite::Replace]),
-        control: Seen::default(),
-    };
+    let hooks = Swapping::answering(Overwrite::Replace);
     let fake = server().file("/up/d/file", "old").dir("/data");
     let (client, control) = start_seen(fake, &hooks.control).await;
 
@@ -1054,8 +1144,72 @@ async fn a_replacement_in_two_steps_that_is_cut_off_keeps_the_new_file() {
             Op::Remove => "may be gone",
             _ => "the old file was removed",
         };
-        assert_line(&outcome, &["file", word, &left[0]]);
+        assert_line(&outcome, &["file", word, "may be left", &left[0]]);
+        // The server may have carried out the request that was not answered.
+        let line = &outcome.report.lines[0];
+        assert!(!line.contains("could not take its name"), "{line}");
     }
+}
+
+/// Runs a replacement in two steps and drops the job once the removal has reached the server,
+/// before its answer is there.
+async fn drop_after_the_removal(fake: Fake) -> (TempDir, SftpClient, Control) {
+    let dir = local(&[("file", b"new")]);
+    let fake = fake
+        .file("/up/file", "old")
+        .behaviour(Behaviour::NoPosixRename)
+        .behaviour(Behaviour::SlowRemove(Duration::from_millis(500)));
+    let (client, control) = start(fake, short()).await;
+    let hooks = Hooks::new().answers([Overwrite::Replace]);
+    let sources = under(&dir, &["file"]);
+    let target = path("/up");
+    tokio::select! {
+        biased;
+        () = eventually("no removal arrived", || control.removes() > 0) => {}
+        outcome = upload(&client, &sources, &target, &hooks) => {
+            panic!("the job ended before it was dropped: {outcome:?}")
+        }
+    }
+    (dir, client, control)
+}
+
+#[tokio::test]
+async fn a_job_dropped_between_the_two_steps_still_gives_the_new_file_its_name() {
+    let (_dir, _client, control) = drop_after_the_removal(server()).await;
+    // The old file is gone at this moment.
+    assert!(!control.exists("/up/file"));
+
+    eventually("the new file did not get its name", || {
+        control.exists("/up/file") && parts(&control).is_empty()
+    })
+    .await;
+
+    assert_eq!(text(&control, "/up/file"), "new");
+}
+
+#[tokio::test]
+async fn a_rename_refused_after_the_job_was_dropped_keeps_the_new_file() {
+    let fake = server().behaviour(Behaviour::FailRename);
+    let (_dir, _client, control) = drop_after_the_removal(fake).await;
+
+    eventually("no rename arrived", || control.renames() > 0).await;
+    // Time for anything that would still remove it.
+    sleep(Duration::from_millis(200)).await;
+
+    let left = parts(&control);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(text(&control, &format!("/up/{}", left[0])), "new");
+}
+
+#[tokio::test]
+async fn a_removal_refused_after_the_job_was_dropped_leaves_only_the_old_file() {
+    let fake = server().behaviour(Behaviour::Refuse(b"/up/file".to_vec()));
+    let (_dir, _client, control) = drop_after_the_removal(fake).await;
+
+    eventually("the temporary file stays", || parts(&control).is_empty()).await;
+
+    assert_eq!(text(&control, "/up/file"), "old");
+    assert_eq!(control.renames(), 0);
 }
 
 #[tokio::test]
@@ -1113,18 +1267,27 @@ async fn a_dropped_job_removes_its_temporary_file() {
 async fn a_job_dropped_at_any_moment_leaves_no_partial_file() {
     let data = generated(300 * 1024);
     let dir = local(&[("file", &data)]);
-    for round in 0..150_u64 {
-        let fake = server().file("/up/file", "old");
+    for round in 0..300_u64 {
+        let two_steps = round % 2 == 1;
+        let mut fake = server().file("/up/file", "old");
+        if two_steps {
+            fake = fake.behaviour(Behaviour::NoPosixRename);
+        }
         let (client, control) = start(fake, short()).await;
         let hooks = Hooks::new().answers([Overwrite::Replace]);
         let sources = under(&dir, &["file"]);
         let target = path("/up");
         let job = upload(&client, &sources, &target, &hooks);
-        let _ = timeout(Duration::from_micros(round * 150), job).await;
+        let _ = timeout(Duration::from_micros(round / 2 * 150), job).await;
 
-        eventually("a temporary file or handle stays", || {
-            parts(&control).is_empty() && control.open_handles() == 0
-        })
+        eventually(
+            "the file is missing, or a temporary file or handle stays",
+            || {
+                control.exists("/up/file")
+                    && parts(&control).is_empty()
+                    && control.open_handles() == 0
+            },
+        )
         .await;
         let there = control.read("/up/file").unwrap();
         assert!(there == b"old" || there == data, "round {round}");

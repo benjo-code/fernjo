@@ -38,6 +38,9 @@ pub(super) struct State {
     pub(super) changes: Vec<String>,
     pub(super) written_paths: BTreeSet<Vec<u8>>,
     pub(super) written_bytes: u64,
+    pub(super) removes: u64,
+    pub(super) renames: u64,
+    pub(super) asked_modes: Vec<Option<u32>>,
 }
 
 impl State {
@@ -127,6 +130,18 @@ impl Server {
             return Err(status(StatusCode::PermissionDenied));
         }
         Ok(())
+    }
+
+    fn remove_now(&self, id: u32, path: &[u8]) -> Result<Status, StatusReply> {
+        self.permitted(path)?;
+        let mut state = lock(&self.state);
+        let key = existing(&state.tree, path)?;
+        if matches!(state.tree[&key].content, Content::Folder) {
+            return Err(status(StatusCode::Failure));
+        }
+        state.tree.remove(&key);
+        state.changed("remove", &key);
+        done(id)
     }
 
     fn attrs(&self, id: u32, path: &[u8], follow: bool) -> Result<Attrs, StatusReply> {
@@ -271,6 +286,7 @@ impl server::Handler for Server {
         let key = if pflags.contains(OpenFlags::CREATE | OpenFlags::EXCLUDE) {
             self.creatable(path)?;
             let key = vacant(&state.tree, path)?;
+            state.asked_modes.push(attrs.permissions);
             let mode = FILE | (attrs.permissions.unwrap_or(0o644) & !TYPE_MASK);
             let content = if self.has(|b| matches!(b, Behaviour::CountWrites)) {
                 Content::Generated(0)
@@ -513,15 +529,14 @@ impl server::Handler for Server {
     /// Removes anything but a folder; a link itself.
     async fn remove(&mut self, id: u32, filename: SftpString) -> Result<Status, Self::Error> {
         self.gate(Op::Remove).await;
-        self.permitted(filename.as_bytes())?;
-        let mut state = lock(&self.state);
-        let key = existing(&state.tree, filename.as_bytes())?;
-        if matches!(state.tree[&key].content, Content::Folder) {
-            return Err(status(StatusCode::Failure));
+        let removed = self.remove_now(id, filename.as_bytes());
+        lock(&self.state).removes += 1;
+        for behaviour in &self.behaviours {
+            if let Behaviour::SlowRemove(delay) = behaviour {
+                tokio::time::sleep(*delay).await;
+            }
         }
-        state.tree.remove(&key);
-        state.changed("remove", &key);
-        done(id)
+        removed
     }
 
     /// Removes an empty folder.
@@ -568,6 +583,7 @@ impl server::Handler for Server {
         newpath: SftpString,
     ) -> Result<Status, Self::Error> {
         self.gate(Op::Rename).await;
+        lock(&self.state).renames += 1;
         self.permitted(oldpath.as_bytes())?;
         if self.has(|b| matches!(b, Behaviour::FailRename)) {
             return Err(status(StatusCode::Failure));

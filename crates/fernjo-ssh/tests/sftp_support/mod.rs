@@ -106,6 +106,8 @@ pub enum Behaviour {
     DenyCreate(Vec<u8>),
     /// The greeting does not offer `posix-rename@openssh.com`, and the request is unknown.
     NoPosixRename,
+    /// A removal is carried out, or refused, at once and answered this late.
+    SlowRemove(Duration),
     /// Every rename fails, the plain one and the POSIX one.
     FailRename,
     /// Setting the permissions of an open file is not permitted.
@@ -197,6 +199,21 @@ impl Control {
     /// Takes away what is at `path`.
     pub fn take(&self, path: &str) {
         lock(&self.state).tree.remove(path.as_bytes());
+    }
+
+    /// `remove` requests carried out or refused.
+    pub fn removes(&self) -> u64 {
+        lock(&self.state).removes
+    }
+
+    /// Plain `rename` requests received.
+    pub fn renames(&self) -> u64 {
+        lock(&self.state).renames
+    }
+
+    /// The permissions each new file was asked to be made with, in order.
+    pub fn asked_modes(&self) -> Vec<Option<u32>> {
+        lock(&self.state).asked_modes.clone()
     }
 
     /// Handles that are open now.

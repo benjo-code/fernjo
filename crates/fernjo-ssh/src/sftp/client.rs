@@ -640,11 +640,6 @@ impl OpenHandle {
         self.doomed = None;
     }
 
-    /// Takes back [`Self::keep`]: the file at `path` is to be removed after all.
-    pub(super) fn doom(&mut self, path: RemotePath) {
-        self.doomed = Some(path);
-    }
-
     fn id(&self) -> Result<SftpHandle, ReplyError> {
         self.handle
             .clone()

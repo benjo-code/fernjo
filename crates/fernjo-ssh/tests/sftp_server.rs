@@ -352,7 +352,8 @@ async fn replacing_keeps_the_mode() {
     let base = scratch(&client, "mode").await;
     let command = format!(
         "cd '{}' && echo old > secret && chmod 600 secret && echo old > target && \
-         chmod 750 target && ln -s target link && touch done\n",
+         chmod 750 target && ln -s target link && echo old > locked && chmod 444 locked && \
+         touch done\n",
         String::from_utf8(base.as_bytes().to_vec()).unwrap()
     );
     session.write(command.into_bytes()).await.unwrap();
@@ -360,8 +361,10 @@ async fn replacing_keeps_the_mode() {
     let from = tempfile::tempdir().unwrap();
     fs::write(from.path().join("secret"), b"new secret").unwrap();
     fs::write(from.path().join("link"), b"new target").unwrap();
-    let sources = [from.path().join("secret"), from.path().join("link")];
-    let hooks = Hooks::new().answers([Overwrite::Replace, Overwrite::Replace]);
+    // Its owner may not write it, nor the new file once it has its permissions.
+    fs::write(from.path().join("locked"), b"new locked").unwrap();
+    let sources = ["secret", "link", "locked"].map(|name| from.path().join(name));
+    let hooks = Hooks::new().answers([Overwrite::Replace; 3]);
 
     let outcome = timeout(LONG, upload(&client, &sources, &base, &hooks))
         .await
@@ -371,9 +374,13 @@ async fn replacing_keeps_the_mode() {
     assert_eq!(outcome.report.lines, Vec::<String>::new());
     assert_eq!(
         hooks.questions(),
-        [("secret".to_owned(), false), ("link".to_owned(), true)]
+        [
+            ("secret".to_owned(), false),
+            ("link".to_owned(), true),
+            ("locked".to_owned(), false),
+        ]
     );
-    for (name, mode) in [("secret", 0o600), ("target", 0o750)] {
+    for (name, mode) in [("secret", 0o600), ("target", 0o750), ("locked", 0o444)] {
         let path = base.join(name.as_bytes()).unwrap();
         let stat = client.lstat(&path).await.unwrap().unwrap();
         assert_eq!(stat.kind, EntryKind::File, "{name}");
@@ -385,7 +392,7 @@ async fn replacing_keeps_the_mode() {
     assert_eq!(stat.kind, EntryKind::Link);
     assert_eq!(
         names(&client, &base).await,
-        ["done", "link", "secret", "target"]
+        ["done", "link", "locked", "secret", "target"]
     );
     remove(&client, &base).await;
 }

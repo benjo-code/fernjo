@@ -193,15 +193,27 @@ pub(super) enum Renamed {
     Alias,
 }
 
+/// Where the items of a transfer go, seen from the user.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Side {
+    /// This device: a download.
+    Here,
+    /// The server: an upload.
+    There,
+}
+
 impl Renamed {
     /// Why an item got a numbered name, for its report line.
-    pub(super) fn why(renamed: Option<Self>) -> &'static str {
-        match renamed {
-            Some(Self::Own) => "this job already wrote something under that name",
-            Some(Self::Alias) => {
+    pub(super) fn why(renamed: Option<Self>, side: Side) -> &'static str {
+        match (renamed, side) {
+            (Some(Self::Own), _) => "this job already wrote something under that name",
+            (Some(Self::Alias), Side::Here) => {
+                "the name stands for another file or folder here, which was left as it is"
+            }
+            (Some(Self::Alias), Side::There) => {
                 "the name stands for another file or folder there, which was left as it is"
             }
-            None => "another item has the same name",
+            (None, _) => "another item has the same name",
         }
     }
 }
@@ -213,9 +225,16 @@ pub(super) struct Overwrites {
     all: Option<bool>,
     /// Whether that answer was given to a question about the file behind a link.
     all_seen_link: bool,
+    /// The questions that were put to the user.
+    asked: u64,
 }
 
 impl Overwrites {
+    /// How many questions were put to the user. Each one may have been open for long.
+    pub(super) fn asked(&self) -> u64 {
+        self.asked
+    }
+
     /// Whether the file `question` is about is to be replaced. Asks unless an earlier answer holds
     /// for all. The answer "cancel" is [`SftpError::Cancelled`], as is a cancel of the job while
     /// the question is open.
@@ -231,6 +250,7 @@ impl Overwrites {
             Some(all) if !link || !all || self.all_seen_link => return Ok(all),
             _ => {}
         }
+        self.asked += 1;
         let answer = hooks
             .cancel()
             .stop(async { Ok(hooks.ask_overwrite(question).await) })
@@ -274,6 +294,23 @@ mod tests {
         assert_eq!(report.lines[0], "line 0");
         assert_eq!(report.lines[99], "line 99");
         assert_eq!(report.more, 50);
+    }
+
+    #[test]
+    fn an_alias_is_told_for_the_side_it_is_on() {
+        let alias = Some(Renamed::Alias);
+        assert_eq!(
+            Renamed::why(alias, Side::Here),
+            "the name stands for another file or folder here, which was left as it is"
+        );
+        assert_eq!(
+            Renamed::why(alias, Side::There),
+            "the name stands for another file or folder there, which was left as it is"
+        );
+        for side in [Side::Here, Side::There] {
+            assert!(Renamed::why(Some(Renamed::Own), side).contains("this job"));
+            assert!(Renamed::why(None, side).contains("another item"));
+        }
     }
 
     #[test]

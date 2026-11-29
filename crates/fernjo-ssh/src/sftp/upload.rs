@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 use super::client::OpenHandle;
-use super::job::{COMMIT_ATTEMPTS, NUMBER_ATTEMPTS, Overwrites, Renamed, Stop, shown};
+use super::job::{COMMIT_ATTEMPTS, NUMBER_ATTEMPTS, Overwrites, Renamed, Side, Stop, shown};
 use super::local::folded;
 use super::source::{Source, Sources, walk_sources};
 use super::walk::for_each_entry;
@@ -39,7 +39,8 @@ use super::{
 /// A job that fails or is cancelled removes its temporary file; where it cannot, the report names
 /// it. Dropping the future removes the temporary file from a task of its own. Where the server
 /// offers no rename that replaces, a file is replaced by removing it first; should the new one not
-/// take its name then, it is kept under its temporary name.
+/// take its name then, it is kept under its temporary name. These two steps, once begun, run in a
+/// task of their own and are finished also when the future is dropped.
 pub async fn upload<H: JobHooks>(
     client: &SftpClient,
     sources: &[PathBuf],
@@ -148,6 +149,40 @@ enum Verdict {
     Changed,
 }
 
+/// One item and where it goes.
+struct Current<'a> {
+    index: u32,
+    item: &'a Source,
+    /// The number its names are claimed under: one for each folder.
+    claim: u32,
+    /// The folder on the server it goes into.
+    folder: RemotePath,
+    /// Its path here, for the report.
+    local: String,
+}
+
+/// A folder on the server that items of the job go into.
+struct Made {
+    path: RemotePath,
+    /// The number of questions asked when it, and all above it below the target, were last known
+    /// to be real folders.
+    checked: u64,
+}
+
+/// How a replacement in two steps ended.
+enum TwoSteps {
+    Done,
+    /// The old file is still there; `left` when the temporary file may be there too.
+    Kept {
+        error: SftpError,
+        left: bool,
+    },
+    /// The channel was lost while the old file was removed.
+    RemovalLost(SftpError),
+    /// The old file is gone; the new one did not take its name, or is not known to have.
+    RenameFailed(SftpError),
+}
+
 /// The paths this job gave to a file or used as a folder: none of them is written to again. Only
 /// hashes are kept; two paths with one hash would cost a number in a name, nothing else.
 ///
@@ -226,7 +261,7 @@ struct Job<'a, H> {
     written: Written,
     listed: Listed,
     /// The remote folder of every folder item that got one.
-    folders: HashMap<u32, RemotePath>,
+    folders: HashMap<u32, Made>,
     /// The chosen folder.
     target: RemotePath,
 }
@@ -244,11 +279,17 @@ impl<H: JobHooks> Job<'_, H> {
         let (claim, folder) = match item.parent {
             None => (0, self.target.clone()),
             Some(parent) => match self.folders.get(&parent) {
-                Some(folder) => (parent + 1, folder.clone()),
+                Some(made) => (parent + 1, made.path.clone()),
                 None => return Ok(()),
             },
         };
-        let local = sources.shown_path(index);
+        let current = Current {
+            index,
+            item,
+            claim,
+            folder,
+            local: sources.shown_path(index),
+        };
         let name = Name {
             given: self.claims.claim(claim, item.name.clone()),
             renamed: None,
@@ -256,23 +297,22 @@ impl<H: JobHooks> Job<'_, H> {
         self.progress.current = display_name(&item.name);
         self.hooks.progress(&self.progress);
         let done = if item.folder {
-            self.folder(index, item, claim, &folder, name, &local).await
+            self.folder(&current, name).await
         } else {
-            self.file(sources, index, item, claim, &folder, name, &local)
-                .await
+            self.file(sources, &current, name).await
         };
-        self.report.settle(local.as_bytes(), done)
+        self.report.settle(current.local.as_bytes(), done)
     }
 
     /// Says under which name an item was uploaded, if that is not its own.
-    fn tell_name(&mut self, item: &Source, local: &str, name: &Name) {
-        if name.given == item.name {
+    fn tell_name(&mut self, current: &Current<'_>, name: &Name) {
+        if name.given == current.item.name {
             return;
         }
-        let why = Renamed::why(name.renamed);
+        let why = Renamed::why(name.renamed, Side::There);
         let given = shown(&name.given);
         self.report.about(
-            local.as_bytes(),
+            current.local.as_bytes(),
             &format!("uploaded as \"{given}\", because {why}."),
         );
     }
@@ -283,8 +323,26 @@ impl<H: JobHooks> Job<'_, H> {
         Ok(stat)
     }
 
-    /// Every folder below the target down to `folder` must still be a real folder. Asked again
-    /// after time has passed, as with a question.
+    /// Sees to it that nothing goes into the folder of the item `parent` through something that
+    /// took its place, or the place of one above it, while a question was open.
+    async fn ensure_chain(&mut self, parent: Option<u32>) -> Result<(), Stop> {
+        let asked = self.overwrites.asked();
+        // The target folder is the user's own choice, link or not.
+        let Some(made) = parent.and_then(|parent| self.folders.get(&parent)) else {
+            return Ok(());
+        };
+        if made.checked == asked {
+            return Ok(());
+        }
+        let path = made.path.clone();
+        self.check_chain(&path).await?;
+        if let Some(made) = parent.and_then(|parent| self.folders.get_mut(&parent)) {
+            made.checked = asked;
+        }
+        Ok(())
+    }
+
+    /// Every folder below the target down to `folder` must still be a real folder.
     async fn check_chain(&self, folder: &RemotePath) -> Result<(), Stop> {
         let mut chain = folder.crumbs();
         chain.retain(|at| at.as_bytes().len() > self.target.as_bytes().len());
@@ -408,11 +466,16 @@ impl<H: JobHooks> Job<'_, H> {
     /// wants that file kept.
     async fn place(
         &mut self,
-        claim: u32,
-        folder: &RemotePath,
-        item: &Source,
+        current: &Current<'_>,
         name: &mut Name,
     ) -> Result<Option<Place>, Stop> {
+        let Current {
+            item,
+            claim,
+            folder,
+            ..
+        } = current;
+        let (item, claim) = (*item, *claim);
         let kind = if item.folder {
             Kind::Folder
         } else {
@@ -484,7 +547,6 @@ impl<H: JobHooks> Job<'_, H> {
                     if !self.overwrites.replace(self.hooks, question).await? {
                         return Ok(None);
                     }
-                    self.check_chain(folder).await?;
                     return Ok(Some(Place {
                         entry,
                         path,
@@ -498,20 +560,13 @@ impl<H: JobHooks> Job<'_, H> {
     }
 
     /// Makes the remote folder of a folder item, or takes the one that is there.
-    async fn folder(
-        &mut self,
-        index: u32,
-        item: &Source,
-        claim: u32,
-        folder: &RemotePath,
-        mut name: Name,
-        local: &str,
-    ) -> Result<(), Stop> {
+    async fn folder(&mut self, current: &Current<'_>, mut name: Name) -> Result<(), Stop> {
         for attempt in 1..=COMMIT_ATTEMPTS {
             if attempt > 1 {
-                self.check_chain(folder).await?;
+                self.check_chain(&current.folder).await?;
             }
-            let Some(place) = self.place(claim, folder, item, &mut name).await? else {
+            self.ensure_chain(current.item.parent).await?;
+            let Some(place) = self.place(current, &mut name).await? else {
                 break;
             };
             if matches!(place.approval, Approval::New) {
@@ -533,8 +588,12 @@ impl<H: JobHooks> Job<'_, H> {
                 }
             }
             self.written.insert(&place.path);
-            self.folders.insert(index, place.path);
-            self.tell_name(item, local, &name);
+            let made = Made {
+                path: place.path,
+                checked: self.overwrites.asked(),
+            };
+            self.folders.insert(current.index, made);
+            self.tell_name(current, &name);
             return Ok(());
         }
         Err(Stop::Item(
@@ -543,22 +602,16 @@ impl<H: JobHooks> Job<'_, H> {
     }
 
     /// Uploads one file.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "what is known about one item, each part used once"
-    )]
     async fn file(
         &mut self,
         sources: &Sources,
-        index: u32,
-        item: &Source,
-        claim: u32,
-        folder: &RemotePath,
+        current: &Current<'_>,
         mut name: Name,
-        local: &str,
     ) -> Result<(), Stop> {
         // Opened before anything happens on the server: a file that is gone changes nothing there.
-        let location = sources.location(index).ok_or(SftpError::InvalidPath)?;
+        let location = sources
+            .location(current.index)
+            .ok_or(SftpError::InvalidPath)?;
         let opened = self
             .hooks
             .cancel()
@@ -571,12 +624,12 @@ impl<H: JobHooks> Job<'_, H> {
         self.progress.bytes_total = self
             .progress
             .bytes_total
-            .saturating_sub(item.size)
+            .saturating_sub(current.item.size)
             .saturating_add(size);
         let before = self.progress.bytes_done;
         for attempt in 1..=COMMIT_ATTEMPTS {
             if attempt > 1 {
-                self.check_chain(folder).await?;
+                self.check_chain(&current.folder).await?;
                 self.progress.bytes_done = before;
                 self.hooks
                     .cancel()
@@ -584,14 +637,17 @@ impl<H: JobHooks> Job<'_, H> {
                     .await?
                     .map_err(unread)?;
             }
+            self.ensure_chain(current.item.parent).await?;
             // Ask before the transfer: a file that is to be kept costs nothing.
-            let Some(place) = self.place(claim, folder, item, &mut name).await? else {
+            let Some(place) = self.place(current, &mut name).await? else {
                 return Err(Stop::skipped());
             };
-            if self.send(&mut file, size, &place, local).await? {
+            // Again, should a question have been asked just now.
+            self.ensure_chain(current.item.parent).await?;
+            if self.send(&mut file, size, &place, &current.local).await? {
                 self.progress.files_done += 1;
                 self.hooks.progress(&self.progress);
-                self.tell_name(item, local, &name);
+                self.tell_name(current, &name);
                 return Ok(());
             }
         }
@@ -611,15 +667,18 @@ impl<H: JobHooks> Job<'_, H> {
         local: &str,
     ) -> Result<bool, Stop> {
         let temp = temp_path(&place.path)?;
+        // The permissions of the file that is replaced. While the new one is not complete, only
+        // its owner gets any of them.
         let bits = match place.approval {
             Approval::Replace { stat, .. } => stat.permissions.map(|bits| bits & 0o7777),
             Approval::New | Approval::Merge => None,
         };
+        let while_written = bits.map(|bits| bits & 0o700);
         // Should the job give up while the reply is under way, the file is removed once it comes.
         let made = self
             .hooks
             .cancel()
-            .stop(self.client.create_file(&temp, bits))
+            .stop(self.client.create_file(&temp, while_written))
             .await;
         let mut part = match made {
             Ok(part) => part,
@@ -800,26 +859,43 @@ impl<H: JobHooks> Job<'_, H> {
                 )
             })?;
         } else {
-            return self.remove_then_rename(part, temp, place, local).await;
+            return self.replace_in_two_steps(part, temp, place, local).await;
         }
         part.keep();
         Ok(true)
     }
 
     /// Replaces a file in two steps. Between them the new file may be the only one there is, so
-    /// from the first step on it is not removed any more.
-    async fn remove_then_rename(
+    /// from the first step on it is not removed with the job any more. The steps run in a task of
+    /// their own: a job that is dropped between them does not leave the name without a file.
+    async fn replace_in_two_steps(
         &mut self,
         part: &mut OpenHandle,
         temp: &RemotePath,
         place: &Place,
         local: &str,
     ) -> Result<bool, Stop> {
-        let kept = shown(temp.as_bytes());
         part.keep();
-        match self.client.remove_file(&place.path).await {
-            Ok(()) | Err(SftpError::NotFound) => {}
-            Err(error) if error.is_lost() => {
+        let steps = remove_then_rename(self.client.clone(), temp.clone(), place.path.clone());
+        // The task fails only on a panic or when the runtime is going away; how far it came is
+        // unknown then.
+        let ended = tokio::spawn(steps).await.unwrap_or_else(|_| {
+            self.client.close();
+            TwoSteps::RemovalLost(SftpError::Lost)
+        });
+        let kept = shown(temp.as_bytes());
+        match ended {
+            TwoSteps::Done => Ok(true),
+            TwoSteps::Kept { error, left } => {
+                if left {
+                    self.tell_left(local, temp);
+                }
+                Err(unchanged(
+                    error,
+                    "Not replaced, the file there could not be removed, so it was left as it is.",
+                ))
+            }
+            TwoSteps::RemovalLost(error) => {
                 self.report.about(
                     local.as_bytes(),
                     &format!(
@@ -827,31 +903,41 @@ impl<H: JobHooks> Job<'_, H> {
                          gone, and the new one may be left as \"{kept}\"."
                     ),
                 );
-                return Err(Stop::Job(error));
+                Err(Stop::Job(error))
             }
-            Err(error) => {
-                // The old file is still there: the new one can go.
-                part.doom(temp.clone());
-                return Err(unchanged(
-                    error,
-                    "Not replaced, the file there could not be removed, so it was left as it is.",
-                ));
-            }
-        }
-        match self.client.rename_path(temp, &place.path).await {
-            Ok(()) => Ok(true),
-            Err(error) => {
-                let sentence = format!(
-                    "the old file was removed, but the new one could not take its name; it was \
-                     kept as \"{kept}\". {error}"
+            TwoSteps::RenameFailed(error) if error.is_lost() => {
+                self.report.about(
+                    local.as_bytes(),
+                    &format!(
+                        "the old file was removed, but it is not known whether the new one took \
+                         its name; it may be left as \"{kept}\". {error}"
+                    ),
                 );
-                if error.is_lost() {
-                    self.report.about(local.as_bytes(), &sentence);
-                    return Err(Stop::Job(error));
-                }
-                Err(Stop::Item(sentence))
+                Err(Stop::Job(error))
             }
+            TwoSteps::RenameFailed(error) => Err(Stop::Item(format!(
+                "the old file was removed, but the new one could not take its name; it was kept \
+                 as \"{kept}\". {error}"
+            ))),
         }
+    }
+}
+
+/// Removes the file at `path` and gives the one at `temp` its name. Where the old file stays, the
+/// new one goes; once the old one may be gone, the new one is left alone.
+async fn remove_then_rename(client: SftpClient, temp: RemotePath, path: RemotePath) -> TwoSteps {
+    match client.remove_file(&path).await {
+        Ok(()) | Err(SftpError::NotFound) => {}
+        Err(error) if error.is_lost() => return TwoSteps::RemovalLost(error),
+        Err(error) => {
+            let removed = client.remove_file(&temp).await;
+            let left = !matches!(removed, Ok(()) | Err(SftpError::NotFound));
+            return TwoSteps::Kept { error, left };
+        }
+    }
+    match client.rename_path(&temp, &path).await {
+        Ok(()) => TwoSteps::Done,
+        Err(error) => TwoSteps::RenameFailed(error),
     }
 }
 
