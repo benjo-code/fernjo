@@ -113,7 +113,7 @@ Plain Ctrl+letter and Alt+letter always go to the shell. App shortcuts are Ctrl+
 | Select several connections (tree) | Ctrl+click | Cmd+click |
 | Select a range (tree) | Shift+click | Shift+click |
 
-Copy and paste only apply while the terminal has focus; elsewhere the page keeps its normal behaviour, except that F5 and Ctrl+R (Cmd+R on macOS) do not reload the app, which would end every session (in the file panel they refresh the folder). In a remote desktop (RDP tab) only full screen and Ctrl+Tab belong to fernjo; every other key goes to the remote machine.
+Copy and paste only apply while the terminal has focus; elsewhere the page keeps its normal behaviour, except that F5 and Ctrl+R (Cmd+R on macOS) do not reload the app, which would end every session (in the file list they refresh the folder). In a remote desktop (RDP tab) only full screen and Ctrl+Tab belong to fernjo; every other key goes to the remote machine.
 
 ## Setup
 
