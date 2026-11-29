@@ -23,6 +23,11 @@
     locked?: boolean;
   } = $props();
 
+  /** The keyboard goes back to the terminal (the file panel beside it closed). */
+  export function focus() {
+    controller?.focus();
+  }
+
   let host = $state<HTMLElement>();
   let controller = $state.raw<TerminalController | null>(null);
   let searching = $state(false);

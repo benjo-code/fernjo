@@ -34,7 +34,8 @@
 //!   read at that moment; nothing connected installs at once. With sessions connected a fresh
 //!   download stays in `ready`, and the next `update_install` ("Restart to update") skips the
 //!   download and asks (`CloseThen::Install`); "Keep open" leaves `ready` with the bytes held. Confirmed: sessions closed, last sync
-//!   push, `install`. The plugin's install on Windows hands over to the setup and exits the
+//!   push, then as `Installing` a wait (at most 2 s) for file transfers to clean up, and
+//!   `install`. The plugin's install on Windows hands over to the setup and exits the
 //!   process; macOS and Linux replace the files and return, then a restart is requested
 //!   (`request_restart`, never `AppHandle::restart`). `download_and_install` is never used.
 //! - A confirmation commits the held download before the sessions end ([`commit_confirmed`]); one
@@ -641,6 +642,10 @@ where
         checking: false,
     };
     host.emit(&status_of(host));
+    // The sessions ended; their transfers get a moment to remove temporary files before the
+    // process ends (Windows) or restarts. Only here, as `Installing`: a close during the wait is
+    // refused ([`install_blocks_exit`]), so it can neither lose the install nor cut it off.
+    host.state().sessions.wait_for_cleanup();
     let installed = backend.install(&handle, bytes);
     guard.restore = None;
     match installed {

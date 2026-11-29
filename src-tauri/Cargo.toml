@@ -42,7 +42,8 @@ base64.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 url = "2"
-tokio.workspace = true
+# `block_in_place` while the app waits for transfers to clean up
+tokio = { workspace = true, features = ["rt-multi-thread"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 uuid.workspace = true
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
@@ -50,6 +51,8 @@ arboard = { version = "3.7", default-features = false, features = ["wayland-data
 [dev-dependencies]
 tempfile.workspace = true
 fernjo-hub = { path = "../crates/fernjo-hub" }
+# the file panel tests include the in-process fake SFTP server of `fernjo-ssh`
+russh-sftp.workspace = true
 # a paused clock for the timing tests of the RDP forwarder
 tokio = { workspace = true, features = ["test-util"] }
 # the mock runtime hosts the updater plugin in the feed tests

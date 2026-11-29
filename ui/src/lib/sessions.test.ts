@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { SessionStore } from "./sessions.svelte";
-import { apiError, deferred, mockApi } from "./testing";
+import { apiError, deferred, mockApi, transferJob } from "./testing";
 import type { RestorableTab, SessionEvent } from "./types";
 
 type Emit = (e: SessionEvent | ArrayBuffer) => void;
@@ -604,6 +604,68 @@ describe("SessionStore", () => {
       emit(end(null, false));
       expect(s.store.tabs[0]).toMatchObject({ state: "disconnected" });
     });
+  });
+});
+
+describe("SessionStore listener", () => {
+  function listened() {
+    const seen: unknown[][] = [];
+    let emit: Emit = () => {};
+    const m = mockApi([], {
+      openSession: async (_nodeId, onEvent) => {
+        emit = onEvent;
+        return "S1";
+      },
+    });
+    const store = new SessionStore(
+      m.api,
+      (id) => id,
+      () => true,
+      () => "ssh",
+      {
+        job: (tabId, job) => seen.push(["job", tabId, job.id]),
+        state: (tabId, state) => seen.push(["state", tabId, state]),
+        closed: (tabId) => seen.push(["closed", tabId]),
+      },
+    );
+    store.open("a");
+    const tab = store.tabs[0]!;
+    store.attachTerminal(tab.id, bridge().api());
+    return { store, tab, seen, emit: (e: SessionEvent) => emit(e) };
+  }
+
+  const state = (value: "connected" | "disconnected", endedCleanly = false): SessionEvent => ({
+    kind: "state",
+    state: value,
+    detail: null,
+    exitStatus: null,
+    endedCleanly,
+  });
+
+  test("job events reach the listener", async () => {
+    const s = listened();
+    await tick();
+    s.emit(state("connected"));
+    s.emit({ kind: "job", job: transferJob(4) });
+    expect(s.seen).toEqual([
+      ["state", s.tab.id, "connected"],
+      ["job", s.tab.id, 4],
+    ]);
+    // a job is not a prompt
+    expect(s.store.tabs[0]!.prompt).toBeNull();
+  });
+
+  test("the listener hears the end before the tab is gone", async () => {
+    const s = listened();
+    await tick();
+    const id = s.tab.id;
+    s.emit(state("disconnected", true));
+    expect(s.seen).toEqual([
+      ["state", id, "disconnected"],
+      ["closed", id],
+    ]);
+    s.emit({ kind: "job", job: transferJob(1) });
+    expect(s.seen).toHaveLength(2);
   });
 });
 

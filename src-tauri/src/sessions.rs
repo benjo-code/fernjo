@@ -89,12 +89,30 @@
 //!   the session ends).
 //!
 //! No event carries a secret: prompts describe what is asked, answers travel UI to Rust only.
+//!
+//! # The file panel (SSH only)
+//!
+//! The panel of an SSH tab has its own commands, documented in `sftp_commands.rs`; its state per
+//! session is in `sessions/files.rs`. Its transfers report on this channel with one more JSON
+//! event, `{kind:"job", job}`: sent when a job is made, whenever its state or question changes,
+//! and for progress alone at most every 250 ms per job. `job` is `{id, op, label, state,
+//! filesDone, filesTotal, bytesDone, bytesTotal, current, error, report, moreLines, question}`
+//! (a [`JobView`]; the fields are documented in `sftp_commands.rs`). File bytes never reach the
+//! webview, so the output flow control does not apply to them.
+//!
+//! **A session that ends** ends its jobs: waiting ones fail at once, the running one when it has
+//! stopped. A shell that exits while a job is unfinished (or after one failed because the session
+//! was ending) is not a clean end: `endedCleanly` is `false`. **A closed tab** is silent at once;
+//! with unfinished jobs the rest of its shutdown waits until they ended, at most [`CLEANUP_WAIT`],
+//! so that they can remove their temporary files. Quit and restart wait for that when the app
+//! exits (`close_all_and_wait`, which also covers a disconnected tab with a job still returning),
+//! an update install right before it replaces the files (`wait_for_cleanup`, after `close_all`).
 
 use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use fernjo_core::NodeId;
@@ -123,6 +141,8 @@ pub const BATCH_INTERVAL: Duration = Duration::from_millis(16);
 /// connected at least this long, so a shell that dies at once (a broken profile script) keeps its
 /// tab and its message.
 pub const MIN_AUTO_CLOSE_SESSION: Duration = Duration::from_secs(5);
+/// How long the end of a tab, and the app's quit, wait for transfers to clean up.
+pub const CLEANUP_WAIT: Duration = Duration::from_secs(2);
 /// The reason text of a tab restored from the last run: it exists, but nothing is connected.
 pub const RESTORED_TEXT: &str = "Restored from your last session. Not connected.";
 
@@ -135,6 +155,14 @@ fn error(code: &str, message: impl Into<String>) -> CommandError {
 
 fn not_found() -> CommandError {
     error("not_found", "there is no such session")
+}
+
+/// The refusal of the file commands, which the panel shows as it is.
+fn no_shell() -> CommandError {
+    error(
+        "session_not_connected",
+        "The session is not connected; reconnect the tab to work with files.",
+    )
 }
 
 /// Locks, mapping a poisoned lock to the generic internal error.
@@ -180,6 +208,10 @@ pub enum UiEvent {
     Desktop {
         width: u16,
         height: u16,
+    },
+    /// A transfer of the file panel changed.
+    Job {
+        job: JobView,
     },
     /// RDP only: the remote side copied this text (line ends converted, size capped).
     Clipboard {
@@ -411,6 +443,10 @@ impl Sink {
 
     fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
     }
 
     /// A send error means the webview is gone; there is nobody to tell.
@@ -660,6 +696,8 @@ struct Shared {
     /// only while `size` is locked, so a new size is either read by the queued resize or queues
     /// a new one (see [`take_resize`]).
     resize_queued: AtomicBool,
+    /// The file panel (SSH only; an RDP session never gets a shell there).
+    files: Arc<Files>,
 }
 
 impl Shared {
@@ -682,8 +720,10 @@ impl Shared {
     }
 
     fn new(channel: Channel<InvokeResponseBody>, phase: Phase, size: (u32, u32)) -> Self {
+        let sink = Arc::new(Sink::new(channel));
         Self {
-            sink: Arc::new(Sink::new(channel)),
+            files: Arc::new(Files::new(Arc::clone(&sink))),
+            sink,
             hub: Arc::new(PromptHub::default()),
             flow: Mutex::new(FlowControl::default()),
             wake: Notify::new(),
@@ -736,6 +776,39 @@ pub struct SessionManager {
     confirmed_in_memory: KnownHosts,
     /// The RDP certificate pins of this run when the device has no folder for the file.
     rdp_certs_in_memory: fernjo_rdp::CertStore,
+    /// The closed tabs whose transfers are still cleaning up.
+    cleanups: Arc<Cleanups>,
+}
+
+/// Counts the shutdowns that wait for transfers to clean up. Its lock is a leaf.
+#[derive(Default)]
+struct Cleanups {
+    waiting: Mutex<usize>,
+    done: Condvar,
+}
+
+impl Cleanups {
+    fn count(&self) -> std::sync::MutexGuard<'_, usize> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn begin(&self) {
+        *self.count() += 1;
+    }
+
+    fn end(&self) {
+        *self.count() -= 1;
+        self.done.notify_all();
+    }
+
+    /// Blocks until no clean-up waits, at most [`CLEANUP_WAIT`].
+    fn wait(&self) {
+        // after a timeout the caller goes on all the same, so the result says nothing it needs
+        drop(
+            self.done
+                .wait_timeout_while(self.count(), CLEANUP_WAIT, |waiting| *waiting > 0),
+        );
+    }
 }
 
 impl Default for SessionManager {
@@ -744,6 +817,7 @@ impl Default for SessionManager {
             entries: Mutex::default(),
             confirmed_in_memory: KnownHosts::in_memory(),
             rdp_certs_in_memory: fernjo_rdp::CertStore::in_memory(),
+            cleanups: Arc::default(),
         }
     }
 }
@@ -965,9 +1039,33 @@ impl SessionManager {
     /// `not_found`; `session_not_connected` while there is no shell.
     pub fn input(&self, id: &str, data: Vec<u8>) -> Result<(), CommandError> {
         let entry = self.entry(id)?;
-        entry.shared.queue(Op::Data(data), || {
-            error("session_not_connected", "the session has no running shell")
-        })
+        entry.shared.queue(Op::Data(data), no_shell)
+    }
+
+    /// The file panel of a session with a running shell.
+    ///
+    /// # Errors
+    /// `not_found`; `session_not_connected` without a shell (always for an RDP session).
+    pub(crate) fn files(&self, id: &str) -> Result<Arc<Files>, CommandError> {
+        let files = self.files_any(id)?;
+        if files.has_shell() {
+            Ok(files)
+        } else {
+            Err(no_shell())
+        }
+    }
+
+    /// The file panel of a session, connected or not: its jobs stay listed after a disconnect.
+    ///
+    /// # Errors
+    /// `not_found`.
+    pub(crate) fn files_any(&self, id: &str) -> Result<Arc<Files>, CommandError> {
+        Ok(Arc::clone(&self.entry(id)?.shared.files))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn files_of(&self, id: &str) -> Arc<Files> {
+        self.files_any(id).unwrap()
     }
 
     /// Remembers the terminal size and tells the shell when there is one.
@@ -1017,13 +1115,14 @@ impl SessionManager {
 
     /// Ends the session and forgets it. Silent: no further event reaches the channel, and every
     /// open prompt is answered with the safe answer so a pending connect ends without trusting
-    /// anything.
+    /// anything. With unfinished transfers the session itself ends once they have cleaned up, at
+    /// most [`CLEANUP_WAIT`] later.
     ///
     /// # Errors
     /// `not_found`.
     pub fn close(&self, id: &str) -> Result<(), CommandError> {
         let entry = lock(&self.entries)?.remove(id).ok_or_else(not_found)?;
-        shut_down(&entry);
+        shut_down(entry, &self.cleanups);
         Ok(())
     }
 
@@ -1039,8 +1138,27 @@ impl SessionManager {
                 .map(|(_, entry)| entry)
                 .collect(),
         };
-        for entry in &entries {
-            shut_down(entry);
+        for entry in entries {
+            shut_down(entry, &self.cleanups);
+        }
+    }
+
+    /// [`SessionManager::close_all`] for an app that is about to exit (quit, restart): blocks
+    /// until the transfers cleaned up, at most [`CLEANUP_WAIT`].
+    pub(crate) fn close_all_and_wait(&self) {
+        self.close_all();
+        self.wait_for_cleanup();
+    }
+
+    /// Blocks while a closed tab's transfers clean up, at most [`CLEANUP_WAIT`].
+    pub(crate) fn wait_for_cleanup(&self) {
+        use tokio::runtime::{Handle, RuntimeFlavor};
+        match Handle::try_current() {
+            // on a worker of a runtime: its other tasks (the clean-up) move to another thread
+            Ok(runtime) if runtime.runtime_flavor() == RuntimeFlavor::MultiThread => {
+                tokio::task::block_in_place(|| self.cleanups.wait());
+            }
+            _ => self.cleanups.wait(),
         }
     }
 
@@ -1145,16 +1263,55 @@ pub(crate) fn close_prompt(connected: usize, then: CloseThen) -> ClosePrompt {
 /// reading: the writer may hang in a write and never take `Op::Close`, but aborting `run` drops
 /// the events receiver, which makes `fernjo_ssh::Session` shut its socket down and fail that write
 /// (M11 review #22). `closed` is set under the `ops` lock, so a connect task that has not
-/// installed its queue yet closes its session in [`install_ops`] (M11 review #59).
-fn shut_down(entry: &Entry) {
+/// installed its queue yet closes its session in [`install_ops`] (M11 review #59). A command of the
+/// file panel that runs ends with `sftp_session_ended`.
+///
+/// With unfinished transfers they are cancelled first, and the session is ended only when their
+/// engines returned or after [`CLEANUP_WAIT`]: they need the connection to remove their temporary
+/// files (output is read and dropped meanwhile, so that it never holds the connection). This
+/// returns at once either way.
+fn shut_down(entry: Arc<Entry>, cleanups: &Arc<Cleanups>) {
     entry.shared.sink.close();
+    // a forwarder that waits for the UI to acknowledge output reads on
+    entry.shared.wake.notify_one();
     entry.shared.hub.close();
-    if let Ok(ops) = entry.shared.ops.lock() {
+    // from here no job starts, so what is unfinished now only gets less
+    entry.shared.files.stop();
+    if let Ok(_ops) = entry.shared.ops.lock() {
         entry.shared.closed.store(true, Ordering::SeqCst);
-        if let Some(tx) = ops.as_ref() {
-            let _ = tx.send(Op::Close);
-        }
     }
+    // A job that is left over from the connection before must not keep a connect attempt alive,
+    // which would go on to log in.
+    if !matches!(entry.shared.phase(), Ok(Phase::Connected)) {
+        abort_task(&entry);
+    }
+    if !entry.shared.files.has_unfinished() {
+        end_session(&entry);
+        return;
+    }
+    cleanups.begin();
+    let cleanups = Arc::clone(cleanups);
+    tauri::async_runtime::spawn(async move {
+        // either way the session ends now: a job that is still stuck loses its channel
+        let _ = tokio::time::timeout(CLEANUP_WAIT, entry.shared.files.idle()).await;
+        end_session(&entry);
+        cleanups.end();
+    });
+}
+
+/// The part of [`shut_down`] that ends the connection.
+fn end_session(entry: &Entry) {
+    entry.shared.files.session_ended();
+    if let Ok(ops) = entry.shared.ops.lock()
+        && let Some(tx) = ops.as_ref()
+    {
+        let _ = tx.send(Op::Close);
+    }
+    abort_task(entry);
+}
+
+/// Aborts the connect task, when it is still there.
+fn abort_task(entry: &Entry) {
     if let Ok(mut task) = entry.task.lock()
         && let Some(handle) = task.take()
     {
@@ -1226,6 +1383,7 @@ async fn run(shared: Arc<Shared>, params: ConnectParams) {
     };
     let (tx, ops) = unbounded_channel();
     install_ops(&shared, tx, |size| size != started_size);
+    shared.files.connected(session.sftp_opener());
     tauri::async_runtime::spawn(write_ops(session, ops, Arc::clone(&shared)));
     if let Ok(mut flow) = shared.flow.lock() {
         *flow = FlowControl::default();
@@ -1233,10 +1391,14 @@ async fn run(shared: Arc<Shared>, params: ConnectParams) {
     shared.set_phase(Phase::Connected);
     shared.sink.state(ConnState::Connected, None);
     let connected_at = Instant::now();
-    let ended = forward(&shared, rx, connected_at).await;
+    let mut ended = forward(&shared, rx, connected_at).await;
     if let Ok(mut slot) = shared.ops.lock() {
         // Dropping the sender ends the writer, which drops (and so closes) the session.
         *slot = None;
+    }
+    // a tab whose transfers were cut off stays, so that the user sees it
+    if shared.files.session_ended() {
+        ended.clean = false;
     }
     shared.disconnected(ended);
 }
@@ -1323,11 +1485,12 @@ fn release_unhandled(ops: &mut UnboundedReceiver<Op>, shared: &Shared) {
     }
 }
 
-/// Waits until the flow control lets output through.
+/// Waits until the flow control lets output through. A muted session (its tab is closing) always
+/// does: nothing is sent, and output left unread would hold the whole connection, SFTP included.
 async fn wait_for_credit(shared: &Shared) {
     loop {
         let open = shared.flow.lock().map_or(true, |f| f.should_send());
-        if open {
+        if open || shared.sink.is_closed() {
             return;
         }
         // `notify_one` keeps a permit when nobody waits, so an ack between the check and this
@@ -1393,7 +1556,11 @@ async fn forward(shared: &Shared, mut rx: Receiver<SessionEvent>, connected_at: 
     }
 }
 
+mod files;
 mod rdp;
+
+pub use files::JobView;
+pub(crate) use files::{Files, Panel, Shown, Work};
 
 #[cfg(test)]
 mod tests;

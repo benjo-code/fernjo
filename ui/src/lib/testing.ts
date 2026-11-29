@@ -23,6 +23,10 @@ import type {
   ThemeInfo,
   TreeNode,
   VaultStatus,
+  DropNotice,
+  RemoteEntry,
+  RemoteListing,
+  TransferJob,
 } from "./types";
 import { SessionStore } from "./sessions.svelte";
 
@@ -162,6 +166,44 @@ export function syncStatus(partial: Partial<SyncStatus> = {}): SyncStatus {
   };
 }
 
+export function remoteEntry(name: string, partial: Partial<RemoteEntry> = {}): RemoteEntry {
+  return { name, kind: "file", size: 0, modified: 0, ...partial };
+}
+
+export function remoteListing(
+  entries: RemoteEntry[] = [],
+  partial: Partial<RemoteListing> = {},
+): RemoteListing {
+  return {
+    listing: 1,
+    path: "/home/u",
+    crumbs: ["/", "home", "u"],
+    entries,
+    truncated: false,
+    leftOut: 0,
+    ...partial,
+  };
+}
+
+export function transferJob(id: number, partial: Partial<TransferJob> = {}): TransferJob {
+  return {
+    id,
+    op: "upload",
+    label: `Upload ${id}`,
+    state: "waiting",
+    filesDone: 0,
+    filesTotal: 0,
+    bytesDone: 0,
+    bytesTotal: 0,
+    current: "",
+    error: null,
+    report: [],
+    moreLines: 0,
+    question: null,
+    ...partial,
+  };
+}
+
 export function report(partial: Partial<Report> = {}): Report {
   return {
     counts: {
@@ -279,10 +321,23 @@ export function mockApi(initial: TreeNode[] = [], impl: Partial<Api> = {}) {
     onUpdateStatus: [],
     onSyncStatus: [],
     onVaultStatus: [],
+    sftpOpen: [],
+    sftpNavigate: [],
+    sftpNewFolder: [],
+    sftpRename: [],
+    sftpDelete: [],
+    sftpDownload: [],
+    sftpUpload: [],
+    sftpUploadDropped: [],
+    sftpCancel: [],
+    sftpAnswer: [],
+    sftpClearFinished: [],
+    onFilesDrop: [],
   };
   const syncHandlers = new Set<(status: SyncStatus) => void>();
   const updateHandlers = new Set<(status: UpdateStatus) => void>();
   const vaultHandlers = new Set<(status: VaultStatus) => void>();
+  const dropHandlers = new Set<(drop: DropNotice) => void>();
   let current = initial;
   const mutation = (id: string | null): Mutation => ({ id, snapshot: snapshot(current) });
   const api: Api = {
@@ -634,10 +689,64 @@ export function mockApi(initial: TreeNode[] = [], impl: Partial<Api> = {}) {
       vaultHandlers.add(handler);
       return () => void vaultHandlers.delete(handler);
     },
+    sftpOpen: async (...args) => {
+      calls.sftpOpen.push(args);
+      return impl.sftpOpen ? impl.sftpOpen(...args) : remoteListing();
+    },
+    sftpNavigate: async (...args) => {
+      calls.sftpNavigate.push(args);
+      return impl.sftpNavigate ? impl.sftpNavigate(...args) : remoteListing();
+    },
+    sftpNewFolder: async (...args) => {
+      calls.sftpNewFolder.push(args);
+      return impl.sftpNewFolder ? impl.sftpNewFolder(...args) : remoteListing();
+    },
+    sftpRename: async (...args) => {
+      calls.sftpRename.push(args);
+      return impl.sftpRename ? impl.sftpRename(...args) : remoteListing();
+    },
+    sftpDelete: async (...args) => {
+      calls.sftpDelete.push(args);
+      return impl.sftpDelete ? impl.sftpDelete(...args) : 1;
+    },
+    sftpDownload: async (...args) => {
+      calls.sftpDownload.push(args);
+      return impl.sftpDownload ? impl.sftpDownload(...args) : 1;
+    },
+    sftpUpload: async (...args) => {
+      calls.sftpUpload.push(args);
+      return impl.sftpUpload ? impl.sftpUpload(...args) : 1;
+    },
+    sftpUploadDropped: async (...args) => {
+      calls.sftpUploadDropped.push(args);
+      return impl.sftpUploadDropped ? impl.sftpUploadDropped(...args) : 1;
+    },
+    sftpCancel: async (...args) => {
+      calls.sftpCancel.push(args);
+      if (impl.sftpCancel) await impl.sftpCancel(...args);
+    },
+    sftpAnswer: async (...args) => {
+      calls.sftpAnswer.push(args);
+      if (impl.sftpAnswer) await impl.sftpAnswer(...args);
+    },
+    sftpClearFinished: async (...args) => {
+      calls.sftpClearFinished.push(args);
+      return impl.sftpClearFinished ? impl.sftpClearFinished(...args) : [];
+    },
+    onFilesDrop: async (handler) => {
+      calls.onFilesDrop.push([]);
+      if (impl.onFilesDrop) return impl.onFilesDrop(handler);
+      dropHandlers.add(handler);
+      return () => void dropHandlers.delete(handler);
+    },
   };
   return {
     api,
     calls,
+    /** Plays the part of Rust's `files-drop` event. */
+    emitDrop(drop: DropNotice) {
+      for (const h of [...dropHandlers]) h(drop);
+    },
     /** Plays the part of Rust's `vault-status` event. */
     emitVault(status: VaultStatus) {
       for (const h of [...vaultHandlers]) h(status);

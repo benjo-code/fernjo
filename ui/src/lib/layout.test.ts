@@ -1,5 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import {
+  FILES_DEFAULT,
+  FILES_MIN,
   LAYOUT_KEY,
   LayoutStore,
   PANEL_MIN,
@@ -10,6 +12,8 @@ import {
   TREE_RESERVE,
   TREE_ROWS_DEFAULT,
   TREE_ROWS_SIZED,
+  TERMINAL_MIN,
+  clampFilesWidth,
   clampPanelHeight,
   clampSidebarWidth,
   treeMinHeight,
@@ -117,4 +121,37 @@ test("Sidebar.svelte's tree-slot minimum uses the same rows and reserve", () => 
     `min(calc(var(--row-height-tree) * ${TREE_ROWS_DEFAULT}), calc(100vh - ${TREE_RESERVE}px))`,
   );
   expect(sidebarSource).toContain(`min-height: calc(var(--row-height-tree) * ${TREE_ROWS_SIZED})`);
+});
+
+test("the files panel never leaves the terminal under 320 px", () => {
+  expect([FILES_DEFAULT, FILES_MIN, TERMINAL_MIN]).toEqual([420, 300, 320]);
+  expect(clampFilesWidth(420, 980)).toBe(420);
+  expect(clampFilesWidth(100, 980)).toBe(FILES_MIN);
+  expect(clampFilesWidth(5000, 980)).toBe(980 - TERMINAL_MIN);
+  expect(clampFilesWidth(NaN, 980)).toBe(FILES_DEFAULT);
+  // too narrow for both minimums: the terminal keeps its room
+  expect(clampFilesWidth(420, 500)).toBe(500 - TERMINAL_MIN);
+  expect(clampFilesWidth(420, 200)).toBe(0);
+  for (const area of [340, 450, 600, 620, 980, 2000]) {
+    for (const px of [0, 300, 420, 9999]) {
+      expect(area - clampFilesWidth(px, area)).toBeGreaterThanOrEqual(TERMINAL_MIN);
+    }
+  }
+});
+
+test("the files width is stored with the other sizes and checked when read", () => {
+  const first = new LayoutStore();
+  expect(first.filesWidth).toBe(FILES_DEFAULT);
+  first.setFilesWidth(10);
+  expect(first.filesWidth).toBe(FILES_MIN);
+  first.setFilesWidth(512.4);
+  expect(new LayoutStore().filesWidth).toBe(512);
+  expect(JSON.parse(localStorage.getItem(LAYOUT_KEY)!).filesWidth).toBe(512);
+  first.resetFilesWidth();
+  expect(new LayoutStore().filesWidth).toBe(FILES_DEFAULT);
+  for (const bad of ['"wide"', "-4", "99999", "null"]) {
+    localStorage.setItem(LAYOUT_KEY, `{"sidebarWidth":400,"filesWidth":${bad}}`);
+    const layout = new LayoutStore();
+    expect([layout.filesWidth, layout.sidebarWidth]).toEqual([FILES_DEFAULT, 400]);
+  }
 });

@@ -14,7 +14,11 @@
     | "close"
     | "reconnect"
     | "import"
-    | "clipboard";
+    | "clipboard"
+    | "folder"
+    | "file"
+    | "link"
+    | "up";
 
   let { name, size = 16 }: { name: Name; size?: number } = $props();
 </script>
@@ -74,6 +78,16 @@
   {:else if name === "clipboard"}
     <rect x="3.5" y="3" width="9" height="10.5" rx="1.5" />
     <path d="M6 3V2h4v1M6 7h4M6 10h4" />
+  {:else if name === "folder"}
+    <path d="M2 4.5V12a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1H8L6.5 3.5H3a1 1 0 0 0-1 1Z" />
+  {:else if name === "file"}
+    <path d="M4 2.5h5l3 3v8H4Z" />
+    <path d="M9 2.5v3h3" />
+  {:else if name === "link"}
+    <path d="M4 2.5h5l3 3v8H4Z" />
+    <path d="M6 11.5l3.5-3.5M6.8 8h2.7v2.7" />
+  {:else if name === "up"}
+    <path d="M8 13V3.5M4.5 7 8 3.5 11.5 7" />
   {/if}
 </svg>
 

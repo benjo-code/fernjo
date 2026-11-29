@@ -15,6 +15,7 @@ import type {
   SessionEvent,
   SessionState,
   TargetView,
+  TransferJob,
 } from "./types";
 
 export interface Tab {
@@ -73,6 +74,14 @@ export interface RemoteBridge {
 /** Bytes before the pixels of a region message: `u16 x, y, width, height`, little endian. */
 const REGION_HEADER = 8;
 
+/** Who else follows the sessions (the file panel). Calls come in the order of Rust's events. */
+export interface SessionListener {
+  job(tabId: string, job: TransferJob): void;
+  state(tabId: string, state: SessionState): void;
+  /** The tab is gone; nothing about it follows. */
+  closed(tabId: string): void;
+}
+
 export type Lamp = "live" | "connecting" | "dropped";
 
 const RECONNECTED = "\r\n\x1b[2m— reconnected —\x1b[0m\r\n";
@@ -125,6 +134,7 @@ export class SessionStore {
   #nameOf: (nodeId: string) => string;
   #closeOnExit: () => boolean;
   #protocolOf: (nodeId: string) => Protocol;
+  #listener: SessionListener | undefined;
   // A plain Map on purpose: plumbing, not view state; effects that call the bridge must not subscribe to it.
   // eslint-disable-next-line svelte/prefer-svelte-reactivity
   #runtime = new Map<string, Runtime>();
@@ -140,11 +150,13 @@ export class SessionStore {
     nameOf: (nodeId: string) => string,
     closeOnExit: () => boolean,
     protocolOf: (nodeId: string) => Protocol = () => "ssh",
+    listener?: SessionListener,
   ) {
     this.#api = api;
     this.#nameOf = nameOf;
     this.#closeOnExit = closeOnExit;
     this.#protocolOf = protocolOf;
+    this.#listener = listener;
   }
 
   open(nodeId: string, opts: { another?: boolean } = {}): void {
@@ -342,6 +354,7 @@ export class SessionStore {
     }
     this.#runtime.delete(id);
     this.tabs.splice(at, 1);
+    this.#listener?.closed(id);
     this.#wake();
     if (this.activeId === id) {
       this.activeId = (this.tabs[at] ?? this.tabs[at - 1])?.id ?? null;
@@ -576,10 +589,13 @@ export class SessionStore {
     } else if (e.kind === "rdpSettings") {
       tab.clipboard = e.clipboard;
       tab.host = e.host;
+    } else if (e.kind === "job") {
+      this.#listener?.job(id, e.job);
     } else if (e.kind === "state") {
       tab.state = e.state;
       tab.detail = e.detail;
       if (e.state !== "connected" && this.activeId === id) this.remoteFullscreen = false;
+      this.#listener?.state(id, e.state);
       if (e.state === "disconnected") {
         tab.prompt = null;
         // Rust decides what a clean end is; the setting only decides whether the tab stays.
