@@ -1077,6 +1077,107 @@ async fn the_file_panel_follows_the_shell_of_its_session() {
 }
 
 #[tokio::test]
+async fn a_shell_that_exits_during_an_upload_keeps_the_tab() {
+    use crate::sftp_commands::{sftp_open, sftp_upload_paths};
+    let Some(s) = server() else { return };
+    let r = rig_for(&s, false);
+    let (ch, mut rec) = recorder();
+    let id = open_session(&r.st, r.node, ch, 80, 24).unwrap();
+    drive(&r, &mut rec, &id, &s, false).await;
+    // old enough that an exit with status 0 would count as clean
+    tokio::time::sleep(MIN_AUTO_CLOSE_SESSION).await;
+    let home = timeout(WAIT, sftp_open(&r.st, &id)).await.unwrap().unwrap();
+    let source = r._dir.path().join("fernjo-m16-upload");
+    std::fs::File::create(&source)
+        .unwrap()
+        .set_len(64 * 1024 * 1024)
+        .unwrap();
+    let folder = fernjo_ssh::sftp::RemotePath::new(home.path.into_bytes()).unwrap();
+    sftp_upload_paths(&r.st, &id, folder, vec![source]).unwrap();
+    let deadline = Instant::now() + WAIT;
+    let mut typed = false;
+    let (mut disconnected, mut job) = (None, None);
+    while disconnected.is_none() || job.is_none() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let event = rec
+            .next(left)
+            .await
+            .unwrap_or_else(|| panic!("the session did not end; seen {:?}", rec.seen));
+        if !rec.output.is_empty() {
+            let bytes = std::mem::take(&mut rec.output);
+            let _ = session_ack(&r.st, &id, bytes.len());
+        }
+        match event["kind"].as_str() {
+            Some("job") if event["job"]["state"] == "running" && !typed => {
+                typed = true;
+                session_input(&r.st, &id, b"exit 0\n".to_vec()).unwrap();
+            }
+            Some("job") if event["job"]["state"] != "waiting" => {
+                if event["job"]["state"] != "running" {
+                    job = Some(event["job"].clone());
+                }
+            }
+            Some("state") if event["state"] == "disconnected" => disconnected = Some(event),
+            _ => {}
+        }
+    }
+    let disconnected = disconnected.unwrap();
+    assert_eq!(disconnected["exitStatus"], 0, "{disconnected}");
+    assert_eq!(disconnected["endedCleanly"], false, "{disconnected}");
+    let job = job.unwrap();
+    assert_eq!(job["state"], "failed", "{job}");
+    assert_eq!(
+        job["error"],
+        "The session has ended; reconnect the tab to work with files again."
+    );
+    close_session(&r.st, &id).unwrap();
+}
+
+#[tokio::test]
+async fn a_closing_tab_reads_its_output_without_credit() {
+    let r = rig("127.0.0.1", 1, "u", "p", false);
+    let (ch, _rec) = recorder();
+    let id = crate::session_commands::restore_session(
+        &r.st,
+        crate::open_tabs::TargetView {
+            node: Some(r.node),
+            quick: None,
+        },
+        ch,
+        80,
+        24,
+    )
+    .unwrap();
+    let shared = Arc::clone(&r.st.sessions.entry(&id).unwrap().shared);
+    // the UI is behind: nothing more is read, so SFTP replies on the same connection would wait
+    shared
+        .flow
+        .lock()
+        .unwrap()
+        .on_sent(crate::session_flow::HIGH_WATER + 1);
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    let forwarding = {
+        let shared = Arc::clone(&shared);
+        tokio::spawn(async move { forward(&shared, rx, Instant::now()).await })
+    };
+    tx.send(SessionEvent::Output(vec![0; 8])).await.unwrap();
+    let held = tx.send_timeout(SessionEvent::Output(vec![0; 8]), Duration::from_millis(100));
+    assert!(held.await.is_err(), "output was read without credit");
+    // closing the tab: nobody will ever acknowledge, and the clean-up needs the connection
+    close_session(&r.st, &id).unwrap();
+    for _ in 0..8 {
+        timeout(WAIT, tx.send(SessionEvent::Output(vec![0; 64 * 1024])))
+            .await
+            .expect("the output is still held")
+            .unwrap();
+    }
+    tx.send(SessionEvent::Closed(CloseReason::ConnectionLost))
+        .await
+        .unwrap();
+    timeout(WAIT, forwarding).await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn host_key_prompt_is_emitted_and_answer_continues() {
     let Some(s) = server() else { return };
     let r = rig_for(&s, false);

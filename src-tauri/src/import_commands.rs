@@ -201,12 +201,12 @@ fn dialog_override_from(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
 /// Debug builds only: lets a driven session (DevTools port) pick or save a file without OS
 /// input. Release builds compile this to `None`; the environment is not read there.
 #[cfg(debug_assertions)]
-fn dialog_override() -> Option<PathBuf> {
+pub(crate) fn dialog_override() -> Option<PathBuf> {
     dialog_override_from(std::env::var_os("FERNJO_DIALOG_FILE"))
 }
 
 #[cfg(not(debug_assertions))]
-fn dialog_override() -> Option<PathBuf> {
+pub(crate) fn dialog_override() -> Option<PathBuf> {
     None
 }
 

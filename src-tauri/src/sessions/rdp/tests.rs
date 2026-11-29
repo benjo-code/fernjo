@@ -727,7 +727,7 @@ async fn closing_a_connecting_rdp_session_answers_open_prompts_safely() {
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    super::super::shut_down(&entry);
+    super::super::shut_down(entry, &Default::default());
     assert_eq!(
         timeout(WAIT, ask).await.unwrap().unwrap(),
         CertDecision::Reject

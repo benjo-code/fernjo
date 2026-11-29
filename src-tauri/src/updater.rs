@@ -33,7 +33,8 @@
 //! - Install order: click, download (the app stays usable), `ready`, then `connected_count` is
 //!   read at that moment; nothing connected installs at once. With sessions connected a fresh
 //!   download stays in `ready`, and the next `update_install` ("Restart to update") skips the
-//!   download and asks (`CloseThen::Install`); "Keep open" leaves `ready` with the bytes held. Confirmed: sessions closed, last sync
+//!   download and asks (`CloseThen::Install`); "Keep open" leaves `ready` with the bytes held. Confirmed: sessions closed
+//!   (waiting, at most 2 s, for file transfers to clean up), last sync
 //!   push, `install`. The plugin's install on Windows hands over to the setup and exits the
 //!   process; macOS and Linux replace the files and return, then a restart is requested
 //!   (`request_restart`, never `AppHandle::restart`). `download_and_install` is never used.
@@ -848,7 +849,7 @@ impl Host for AppHost {
         if !commit_confirmed(CloseThen::Install, self.runtime()) {
             return;
         }
-        self.state().sessions.close_all();
+        self.state().sessions.close_all_and_wait();
         match self.window() {
             Some(window) => crate::sync_runner::finish_after_push(window, CloseThen::Install),
             None => install_now(&self.0),

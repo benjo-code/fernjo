@@ -177,6 +177,12 @@ pub fn run() {
             sftp_commands::handlers::sftp_navigate,
             sftp_commands::handlers::sftp_new_folder,
             sftp_commands::handlers::sftp_rename,
+            sftp_commands::handlers::sftp_delete,
+            sftp_commands::handlers::sftp_download,
+            sftp_commands::handlers::sftp_upload,
+            sftp_commands::handlers::sftp_cancel,
+            sftp_commands::handlers::sftp_answer,
+            sftp_commands::handlers::sftp_clear_finished,
             import_commands::handlers::import_pick,
             import_commands::handlers::import_inspect,
             import_commands::handlers::import_apply,
@@ -203,6 +209,11 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building fernjo")
         .run(|app, event| {
+            // The last point before the process ends: a tab closed just before, or a lost
+            // connection, may still be removing the temporary files of its transfers.
+            if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<AppState>().sessions.wait_for_cleanup();
+            }
             // A quit that is not a window close asks like the window close does. An explicit
             // exit code is never intercepted. (Cmd+Q on macOS closes the window, `mac_menu`.)
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
@@ -266,7 +277,8 @@ pub(crate) fn ask_to_close(window: &tauri::Window, connected: usize, then: sessi
                 // an install confirmed after the download was replaced ends nothing
                 if confirmed && updater::commit_confirmed(then, &window.state::<AppState>().updater)
                 {
-                    window.state::<AppState>().sessions.close_all();
+                    // waits (at most a moment) for the transfers to remove temporary files
+                    window.state::<AppState>().sessions.close_all_and_wait();
                     sync_runner::finish_after_push(window.clone(), then);
                 }
             }

@@ -525,7 +525,11 @@ async fn a_confirmation_that_no_longer_applies_ends_nothing() {
     let asked = dialog
         .find("updater::commit_confirmed(then,")
         .expect("asked");
-    assert!(asked < dialog.find("sessions.close_all()").unwrap());
+    assert!(asked < dialog.find("sessions.close_all_and_wait()").unwrap());
+    // the install path waits for the transfers to clean up as well
+    let updater = include_str!("../updater.rs");
+    assert!(updater.contains("sessions.close_all_and_wait();"));
+    assert!(!updater.contains("sessions.close_all();"));
 }
 
 #[tokio::test]

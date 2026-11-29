@@ -2,11 +2,14 @@
 //! SSH connection, a client attached to a restored session.
 
 use std::future::Future;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tokio::time::{sleep, timeout};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::time::{Instant, sleep, timeout, timeout_at};
 
 use super::*;
 use crate::connect_plan::Target;
@@ -31,8 +34,11 @@ fn tree() -> Fake {
 
 /// A session that exists but never connected: what a restored tab is.
 fn restored(st: &AppState) -> String {
+    restored_on(st, Channel::new(|_: InvokeResponseBody| Ok(())))
+}
+
+fn restored_on(st: &AppState, channel: Channel<InvokeResponseBody>) -> String {
     let target = Target::Quick(fernjo_core::parse_quick("u@127.0.0.1:1").unwrap());
-    let channel = Channel::new(|_: InvokeResponseBody| Ok(()));
     st.sessions.restore(st, target, channel, 80, 24).unwrap()
 }
 
@@ -50,23 +56,127 @@ pub(crate) fn guard_session(st: &AppState) -> String {
     id
 }
 
+/// For the no-secret guard: a session whose job events are collected.
+pub(crate) fn guard_session_with_events(st: &AppState) -> (String, Arc<Mutex<Vec<String>>>) {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&events);
+    let channel = Channel::new(move |body: InvokeResponseBody| {
+        if let InvokeResponseBody::Json(text) = body {
+            sink.lock().unwrap().push(text);
+        }
+        Ok(())
+    });
+    let id = restored_on(st, channel);
+    tauri::async_runtime::block_on(attach(st, &id, tree()));
+    (id, events)
+}
+
+/// For the no-secret guard: waits until job `job` of the session is finished and returns every
+/// event, with the finished one last or near it.
+pub(crate) fn guard_events(st: &AppState, id: &str, events: &Mutex<Vec<String>>) -> String {
+    let files = st.sessions.files_of(id);
+    let deadline = std::time::Instant::now() + WAIT;
+    while files.has_unfinished() {
+        assert!(std::time::Instant::now() < deadline, "the job never ended");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // the event of the last change may still be on its way
+    loop {
+        let all = events.lock().unwrap().join("|");
+        if all.contains("\"state\":\"done\"") {
+            return all;
+        }
+        assert!(std::time::Instant::now() < deadline, "no end: {all}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 struct Rig {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     st: AppState,
     id: String,
     control: Control,
+    events: Events,
 }
 
 async fn rig(fake: Fake) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let st = AppState::open(Some(dir.path().to_path_buf()));
-    let id = restored(&st);
+    let (channel, events) = recorder();
+    let id = restored_on(&st, channel);
     let control = attach(&st, &id, fake).await;
     Rig {
-        _dir: dir,
+        dir,
         st,
         id,
         control,
+        events,
+    }
+}
+
+/// The job events of one session, in the order they arrived.
+struct Events {
+    rx: UnboundedReceiver<Value>,
+    /// Every job received so far.
+    seen: Vec<Value>,
+}
+
+fn recorder() -> (Channel<InvokeResponseBody>, Events) {
+    let (tx, rx) = unbounded_channel();
+    let channel = Channel::new(move |body: InvokeResponseBody| {
+        if let InvokeResponseBody::Json(text) = body {
+            let mut event: Value = serde_json::from_str(&text).unwrap();
+            if event["kind"] == "job" {
+                let _ = tx.send(event["job"].take());
+            }
+        }
+        Ok(())
+    });
+    (
+        channel,
+        Events {
+            rx,
+            seen: Vec::new(),
+        },
+    )
+}
+
+impl Events {
+    /// Reads events until one satisfies `wanted`.
+    async fn wait(&mut self, wanted: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let job = timeout_at(deadline, self.rx.recv())
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| panic!("no such job event; seen {:?}", self.seen));
+            self.seen.push(job.clone());
+            if wanted(&job) {
+                return job;
+            }
+        }
+    }
+
+    /// The next event that shows job `id` in `state`.
+    async fn job(&mut self, id: u64, state: &str) -> Value {
+        self.wait(|job| job["id"] == id && job["state"] == state)
+            .await
+    }
+
+    /// The next event with a question of job `id`.
+    async fn question(&mut self, id: u64) -> Value {
+        self.wait(|job| job["id"] == id && !job["question"].is_null())
+            .await
+    }
+
+    /// The states job `id` was seen in, in order.
+    fn states(&self, id: u64) -> Vec<&str> {
+        self.seen
+            .iter()
+            .filter(|job| job["id"] == id)
+            .map(|job| job["state"].as_str().unwrap())
+            .collect()
     }
 }
 
@@ -213,7 +323,7 @@ async fn entries_are_addressed_by_listing_and_index() {
     );
     assert!(r.control.changes().is_empty());
     // none of that replaced the shown listing
-    r.enter(&docs, "a.txt").await.unwrap_err();
+    assert_eq!(code(r.enter(&docs, "a.txt").await), "remote_not_a_folder");
     let home = r.go(NavTarget::Up {}).await.unwrap();
 
     // a file is not a folder, a link opens only when it points to one
@@ -446,4 +556,695 @@ async fn a_lost_channel_keeps_the_listing_until_a_new_one_is_open() {
         r.enter(&home, "docs").await.unwrap().path,
         "/home/user/docs"
     );
+}
+
+// ---------- the job queue ----------
+
+const LOST: &str = "The file connection to the server was lost; try again to open a new one.";
+const ENDED: &str = "The session has ended; reconnect the tab to work with files again.";
+
+fn remote(path: &str) -> RemotePath {
+    RemotePath::new(path.as_bytes().to_vec()).unwrap()
+}
+
+/// The names of the files in `folder`, sorted.
+fn local_names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn local_part(folder: &Path) -> bool {
+    local_names(folder)
+        .iter()
+        .any(|name| name.ends_with(".fernjo-part"))
+}
+
+fn remote_part(control: &Control) -> bool {
+    control
+        .paths()
+        .iter()
+        .any(|path| path.ends_with(b".fernjo-part"))
+}
+
+/// A local file of `len` zero bytes (sparse where the file system can).
+fn local_file(folder: &Path, name: &str, len: u64) -> PathBuf {
+    let path = folder.join(name);
+    std::fs::File::create(&path).unwrap().set_len(len).unwrap();
+    path
+}
+
+fn delete_nothing() -> Work {
+    Work::Delete {
+        targets: Vec::new(),
+    }
+}
+
+impl Rig {
+    fn download(&self, source: &str, target: &Path) -> u64 {
+        sftp_download_to(
+            &self.st,
+            &self.id,
+            vec![remote(source)],
+            target.to_path_buf(),
+        )
+        .unwrap()
+    }
+
+    fn upload(&self, source: PathBuf) -> u64 {
+        sftp_upload_paths(&self.st, &self.id, remote(HOME), vec![source]).unwrap()
+    }
+
+    /// Deletes the entry `name` of `view`.
+    fn delete(&self, view: &ListingView, name: &str) -> Result<u64, CommandError> {
+        sftp_delete(&self.st, &self.id, view.listing, vec![index(view, name)])
+    }
+
+    fn files(&self) -> Arc<Files> {
+        self.st.sessions.files_of(&self.id)
+    }
+}
+
+#[tokio::test]
+async fn a_download_reports_its_progress_and_result() {
+    const LEN: u64 = 2 * 1024 * 1024;
+    let fake = tree()
+        .generated("/home/user/big", LEN)
+        .behaviour(Behaviour::ShortReads(1024));
+    let mut r = rig(fake).await;
+    let target = tempfile::tempdir().unwrap();
+    let started = Instant::now();
+    let id = r.download("/home/user/big", target.path());
+    let done = r.events.job(id, "done").await;
+    let took = started.elapsed();
+    assert_eq!(
+        done,
+        json!({
+            "id": id, "op": "download", "label": "Download big", "state": "done",
+            "filesDone": 1, "filesTotal": 1, "bytesDone": LEN, "bytesTotal": LEN,
+            "current": "", "error": null, "report": [], "moreLines": 0, "question": null,
+        })
+    );
+    let states = r.events.states(id);
+    assert_eq!(states[..2], ["waiting", "running"]);
+    assert_eq!(states.iter().filter(|s| **s == "done").count(), 1);
+    // 2048 replies, but progress at most every 250 ms (after the change to running)
+    let running = states.iter().filter(|s| **s == "running").count();
+    assert!(
+        running as u128 <= 1 + took.as_millis() / 250,
+        "{running} events in {took:?}"
+    );
+    let saved = std::fs::metadata(target.path().join("big")).unwrap();
+    assert_eq!(saved.len(), LEN);
+
+    // what the report says reaches the UI once the job is finished
+    let sources = vec![remote("/home/user/to_file"), remote("/home/user/notes.txt")];
+    let id = sftp_download_to(&r.st, &r.id, sources, target.path().to_path_buf()).unwrap();
+    let done = r.events.job(id, "done").await;
+    assert_eq!(done["label"], "Download 2 items");
+    assert_eq!(done["report"].as_array().unwrap().len(), 1, "{done}");
+    for event in r.events.seen.iter().filter(|job| job["id"] == id) {
+        assert!(
+            event["state"] == "done" || event["report"] == json!([]),
+            "{event}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn one_job_runs_at_a_time_and_101_waiting_is_refused() {
+    let mut r = rig(tree().behaviour(Behaviour::Stall(Op::Lstat))).await;
+    let home = r.open().await;
+    let first = r.delete(&home, "notes.txt").unwrap();
+    r.events.job(first, "running").await;
+    let mut ids = vec![first];
+    for _ in 0..100 {
+        ids.push(r.delete(&home, "notes.txt").unwrap());
+    }
+    assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_eq!(code(r.delete(&home, "notes.txt")), "too_many_jobs");
+    // the dialog commands are refused before their dialog opens
+    let (files, session, _) = selection(&r.st, &r.id, home.listing, &[0]).unwrap();
+    assert_eq!(code(files.check_room(session)), "too_many_jobs");
+    r.events.job(ids[100], "waiting").await;
+    for job in &r.events.seen {
+        assert!(job["id"] == first || job["state"] == "waiting", "{job}");
+    }
+    // a place gets free
+    sftp_cancel(&r.st, &r.id, ids[100]).unwrap();
+    r.delete(&home, "notes.txt").unwrap();
+}
+
+/// A download of `notes.txt` into a folder that has one, up to its question.
+async fn asking(r: &mut Rig) -> (tempfile::TempDir, u64, u64) {
+    let target = tempfile::tempdir().unwrap();
+    std::fs::write(target.path().join("notes.txt"), "mine").unwrap();
+    let id = r.download("/home/user/notes.txt", target.path());
+    let asked = r.events.question(id).await;
+    assert_eq!(asked["state"], "running");
+    let question = asked["question"]["id"].as_u64().unwrap();
+    assert_eq!(
+        asked["question"],
+        json!({"id": question, "name": "notes.txt", "linkTarget": false})
+    );
+    (target, id, question)
+}
+
+#[tokio::test]
+async fn an_overwrite_question_waits_for_the_answer() {
+    let mut r = rig(tree()).await;
+    let (target, id, question) = asking(&mut r).await;
+    let kept = || std::fs::read_to_string(target.path().join("notes.txt")).unwrap();
+    let skip = OverwriteAnswer::Skip;
+    let answer = |job, question| sftp_answer(&r.st, &r.id, job, question, skip);
+    assert_eq!(code(answer(id + 1, question)), "not_found");
+    assert_eq!(code(answer(id, question + 1)), "not_found");
+    assert_eq!(
+        code(sftp_answer(&r.st, "nope", id, question, skip)),
+        "not_found"
+    );
+    assert!(r.files().has_unfinished());
+    assert_eq!(kept(), "mine");
+
+    sftp_answer(&r.st, &r.id, id, question, skip).unwrap();
+    assert_eq!(r.events.job(id, "running").await["question"], Value::Null);
+    let done = r.events.job(id, "done").await;
+    assert_eq!(done["report"].as_array().unwrap().len(), 1, "{done}");
+    assert_eq!(done["question"], Value::Null);
+    assert_eq!(kept(), "mine");
+    assert_eq!(
+        code(sftp_answer(&r.st, &r.id, id, question, skip)),
+        "not_found"
+    );
+
+    // the next question has an id of its own
+    let id = r.download("/home/user/notes.txt", target.path());
+    let next = r.events.question(id).await["question"]["id"]
+        .as_u64()
+        .unwrap();
+    assert!(next != question);
+    sftp_answer(&r.st, &r.id, id, next, OverwriteAnswer::Replace).unwrap();
+    r.events.job(id, "done").await;
+    assert_eq!(kept(), "hello");
+}
+
+#[test]
+fn overwrite_answers_and_upload_kinds_have_the_documented_wire_shapes() {
+    for (wire, expected) in [
+        ("replace", Overwrite::Replace),
+        ("skip", Overwrite::Skip),
+        ("replaceAll", Overwrite::ReplaceAll),
+        ("skipAll", Overwrite::SkipAll),
+        ("cancel", Overwrite::Cancel),
+    ] {
+        let answer: OverwriteAnswer = serde_json::from_value(json!(wire)).unwrap();
+        assert_eq!(Overwrite::from(answer), expected, "{wire}");
+    }
+    assert!(serde_json::from_value::<OverwriteAnswer>(json!("all")).is_err());
+    for (wire, expected) in [("files", UploadKind::Files), ("folder", UploadKind::Folder)] {
+        let kind: UploadKind = serde_json::from_value(json!(wire)).unwrap();
+        assert_eq!(kind, expected);
+    }
+}
+
+#[tokio::test]
+async fn cancel_ends_a_job_even_while_it_asks() {
+    let mut r = rig(tree()).await;
+    let (target, id, question) = asking(&mut r).await;
+    let waiting = r.download("/home/user/docs", target.path());
+    r.events.job(waiting, "waiting").await;
+    // a waiting job is cancelled at once and never runs
+    sftp_cancel(&r.st, &r.id, waiting).unwrap();
+    r.events.job(waiting, "cancelled").await;
+
+    sftp_cancel(&r.st, &r.id, id).unwrap();
+    let ended = r.events.job(id, "cancelled").await;
+    assert_eq!(ended["question"], Value::Null);
+    assert_eq!(ended["error"], Value::Null);
+    let late = sftp_answer(&r.st, &r.id, id, question, OverwriteAnswer::Replace);
+    assert_eq!(code(late), "not_found");
+    assert_eq!(local_names(target.path()), ["notes.txt"]);
+    // a finished job stays as it is, an unknown one is not found
+    sftp_cancel(&r.st, &r.id, id).unwrap();
+    assert_eq!(code(sftp_cancel(&r.st, &r.id, 99)), "not_found");
+    assert_eq!(code(sftp_cancel(&r.st, "nope", id)), "not_found");
+    assert_eq!(r.events.states(waiting), ["waiting", "cancelled"]);
+
+    // "cancel" as the answer ends the job as well
+    let (_target, id, question) = asking(&mut r).await;
+    sftp_answer(&r.st, &r.id, id, question, OverwriteAnswer::Cancel).unwrap();
+    r.events.job(id, "cancelled").await;
+}
+
+#[tokio::test]
+async fn a_lost_channel_ends_every_job() {
+    let mut r = rig(tree().behaviour(Behaviour::Stall(Op::Lstat))).await;
+    let home = r.open().await;
+    let ids: Vec<u64> = (0..3)
+        .map(|_| r.delete(&home, "notes.txt").unwrap())
+        .collect();
+    r.events.job(ids[0], "running").await;
+    r.control.cut();
+    for id in &ids {
+        let failed = r.events.job(*id, "failed").await;
+        assert_eq!(failed["error"], LOST);
+    }
+    // the others never ran
+    assert_eq!(r.events.states(ids[2]), ["waiting", "failed"]);
+
+    // the next command opens a new channel
+    let _control = attach(&r.st, &r.id, tree()).await;
+    let home = r.open().await;
+    let id = r.delete(&home, "notes.txt").unwrap();
+    r.events.job(id, "done").await;
+    // the session itself did not end, so nothing counts as cut off by it
+    assert!(!r.files().session_ended());
+}
+
+#[tokio::test]
+async fn clear_finished_removes_only_finished_jobs() {
+    let mut r = rig(tree().behaviour(Behaviour::Stall(Op::Remove))).await;
+    let home = r.open().await;
+    let target = tempfile::tempdir().unwrap();
+    let done = r.download("/home/user/notes.txt", target.path());
+    r.events.job(done, "done").await;
+    let running = r.delete(&home, "notes.txt").unwrap();
+    let waiting = r.delete(&home, "docs").unwrap();
+    r.events.job(running, "running").await;
+    assert_eq!(sftp_clear_finished(&r.st, &r.id).unwrap(), [done]);
+    assert!(sftp_clear_finished(&r.st, &r.id).unwrap().is_empty());
+    assert_eq!(code(sftp_cancel(&r.st, &r.id, done)), "not_found");
+    sftp_cancel(&r.st, &r.id, waiting).unwrap();
+    assert_eq!(sftp_clear_finished(&r.st, &r.id).unwrap(), [waiting]);
+    assert_eq!(code(sftp_clear_finished(&r.st, "nope")), "not_found");
+    sftp_cancel(&r.st, &r.id, running).unwrap();
+}
+
+#[tokio::test]
+async fn at_most_100_finished_jobs_are_kept() {
+    let mut r = rig(tree().behaviour(Behaviour::Stall(Op::Lstat))).await;
+    let home = r.open().await;
+    let first = r.delete(&home, "notes.txt").unwrap();
+    r.events.job(first, "running").await;
+    let mut ids = Vec::new();
+    for _ in 0..100 {
+        ids.push(r.delete(&home, "notes.txt").unwrap());
+    }
+    for id in &ids {
+        sftp_cancel(&r.st, &r.id, *id).unwrap();
+    }
+    let extra = r.delete(&home, "notes.txt").unwrap();
+    sftp_cancel(&r.st, &r.id, extra).unwrap();
+    // 101 finished: the oldest one is gone
+    let kept = sftp_clear_finished(&r.st, &r.id).unwrap();
+    assert_eq!(kept.len(), 100);
+    assert_eq!(kept.first(), Some(&ids[1]));
+    assert_eq!(kept.last(), Some(&extra));
+    sftp_cancel(&r.st, &r.id, first).unwrap();
+}
+
+#[tokio::test]
+async fn delete_runs_as_a_job() {
+    let mut r = rig(tree()).await;
+    let home = r.open().await;
+    let docs = index(&home, "docs");
+    let notes = index(&home, "notes.txt");
+    let past = home.entries.len();
+    for indices in [vec![past], vec![docs, past], Vec::new()] {
+        assert_eq!(
+            code(sftp_delete(&r.st, &r.id, home.listing, indices)),
+            "listing_stale"
+        );
+    }
+    assert_eq!(
+        code(sftp_delete(&r.st, &r.id, home.listing + 1, vec![docs])),
+        "listing_stale"
+    );
+    assert!(r.control.changes().is_empty());
+
+    let id = sftp_delete(&r.st, &r.id, home.listing, vec![docs, notes, docs]).unwrap();
+    let done = r.events.job(id, "done").await;
+    assert_eq!(done["op"], "delete");
+    assert_eq!(done["label"], "Delete 2 items");
+    assert_eq!(done["filesDone"], 3);
+    assert_eq!(done["filesTotal"], 3);
+    assert_eq!(done["report"], json!([]));
+    assert!(!r.control.exists("/home/user/docs"));
+    assert!(!r.control.exists("/home/user/notes.txt"));
+    // the listing is still the one the panel shows
+    assert_eq!(code(r.enter(&home, "docs").await), "remote_not_found");
+}
+
+#[tokio::test]
+async fn a_job_does_not_cancel_a_running_read() {
+    let fake = tree().behaviour(Behaviour::SlowListing(Duration::from_millis(50)));
+    let mut r = rig(fake).await;
+    let home = r.open().await;
+    let before = r.control.opened();
+    let (read, id) = bounded(async {
+        tokio::join!(r.typed("/home/user/docs"), async {
+            until(|| r.control.opened() > before).await;
+            r.delete(&home, "notes.txt").unwrap()
+        })
+    })
+    .await;
+    assert_eq!(read.unwrap().path, "/home/user/docs");
+    r.events.job(id, "done").await;
+}
+
+#[tokio::test]
+async fn a_session_with_unfinished_jobs_does_not_end_cleanly() {
+    let mut r = rig(tree().behaviour(Behaviour::Stall(Op::Lstat))).await;
+    let home = r.open().await;
+    let running = r.delete(&home, "notes.txt").unwrap();
+    let waiting = r.delete(&home, "docs").unwrap();
+    r.events.job(running, "running").await;
+    let files = r.files();
+    assert!(files.has_unfinished());
+    assert!(files.session_ended());
+    // the waiting job ends at once, the running one when its engine returns
+    r.events.job(waiting, "failed").await;
+    r.events
+        .wait(|job| job["id"] == running && job["state"] == "failed")
+        .await;
+    for job in r.events.seen.iter().filter(|job| job["state"] == "failed") {
+        assert_eq!(job["error"], ENDED);
+    }
+    assert!(!files.has_unfinished());
+    // nothing runs any more: the next end is clean
+    assert!(!files.session_ended());
+
+    // the finished jobs stay listed across the reconnect, and new ones run
+    let _control = attach(&r.st, &r.id, tree()).await;
+    let home = r.open().await;
+    let id = r.delete(&home, "notes.txt").unwrap();
+    r.events.job(id, "done").await;
+    assert!(!files.has_unfinished());
+    assert!(!files.session_ended());
+    assert_eq!(
+        sftp_clear_finished(&r.st, &r.id).unwrap(),
+        [running, waiting, id]
+    );
+}
+
+#[tokio::test]
+async fn a_job_lost_to_an_ending_session_makes_the_end_unclean() {
+    let mut r = rig(tree().behaviour(Behaviour::Stall(Op::Lstat))).await;
+    let home = r.open().await;
+    let running = r.delete(&home, "notes.txt").unwrap();
+    let waiting = r.delete(&home, "docs").unwrap();
+    r.events.job(running, "running").await;
+    // the channel goes before the shell's end has arrived
+    let files = r.files();
+    files.pretend_ending(true);
+    r.control.cut();
+    for id in [running, waiting] {
+        assert_eq!(r.events.job(id, "failed").await["error"], ENDED);
+    }
+    assert!(!files.has_unfinished());
+    assert!(files.session_ended(), "something was cut off");
+    assert!(!files.session_ended(), "and only that connection");
+}
+
+#[tokio::test]
+async fn closing_a_tab_ends_a_read_while_a_transfer_cleans_up() {
+    // neither the upload's clean-up nor the read is ever answered
+    let r = rig(tree().behaviour(Behaviour::StallWriteAt(0))).await;
+    r.upload(local_file(r.dir.path(), "up", 1024));
+    until(|| remote_part(&r.control)).await;
+    let started = Instant::now();
+    let (read, ()) = bounded(async {
+        tokio::join!(r.go(NavTarget::Refresh {}), async {
+            sleep(Duration::from_millis(50)).await;
+            r.st.sessions.close(&r.id).unwrap();
+        })
+    })
+    .await;
+    assert_eq!(code(read), "sftp_session_ended");
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "the read waited for the clean-up"
+    );
+}
+
+#[tokio::test]
+async fn closing_a_tab_removes_the_temporary_file() {
+    // a download that waits for the server
+    let fake = tree()
+        .generated("/home/user/big", 1024 * 1024)
+        .behaviour(Behaviour::StallReadAt(64 * 1024));
+    let r = rig(fake).await;
+    let target = tempfile::tempdir().unwrap();
+    r.download("/home/user/big", target.path());
+    until(|| local_part(target.path())).await;
+    r.st.sessions.close(&r.id).unwrap();
+    timeout(Duration::from_secs(2), until(|| !local_part(target.path())))
+        .await
+        .expect("the temporary file stayed");
+    assert!(local_names(target.path()).is_empty());
+
+    // an upload under way: the server is told to remove its temporary file
+    let mut r = rig(tree().behaviour(Behaviour::CountWrites)).await;
+    let source = local_file(r.dir.path(), "up", 256 * 1024 * 1024);
+    let id = r.upload(source);
+    until(|| r.control.written_bytes() > 0).await;
+    assert!(remote_part(&r.control));
+    let files = r.files();
+    r.st.sessions.close(&r.id).unwrap();
+    // the tab is gone at once, and takes nothing more
+    assert_eq!(code(sftp_cancel(&r.st, &r.id, id)), "not_found");
+    let session = files.session_number();
+    assert_eq!(
+        code(files.enqueue(session, delete_nothing())),
+        "sftp_session_ended"
+    );
+    timeout(Duration::from_secs(2), until(|| !remote_part(&r.control)))
+        .await
+        .expect("the temporary file stayed on the server");
+    assert!(!r.control.exists("/home/user/up"), "the upload went on");
+    until(|| !files.has_unfinished()).await;
+    // a closed tab is silent
+    while let Ok(job) = r.events.rx.try_recv() {
+        assert!(
+            job["state"] == "waiting" || job["state"] == "running",
+            "{job}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn close_all_and_wait_waits_for_the_clean_up() {
+    let fake = tree()
+        .behaviour(Behaviour::CountWrites)
+        .behaviour(Behaviour::SlowRemove(Duration::from_millis(300)));
+    let r = rig(fake).await;
+    let source = local_file(r.dir.path(), "up", 256 * 1024 * 1024);
+    r.upload(source);
+    until(|| r.control.written_bytes() > 0).await;
+    let files = r.files();
+    // closed just before the app quits
+    r.st.sessions.close(&r.id).unwrap();
+    let started = Instant::now();
+    r.st.sessions.close_all_and_wait();
+    assert!(started.elapsed() >= Duration::from_millis(300));
+    assert!(!files.has_unfinished());
+    assert!(!remote_part(&r.control));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn close_all_and_wait_is_bounded() {
+    // the server never answers a write, nor anything after it
+    let r = rig(tree().behaviour(Behaviour::StallWriteAt(0))).await;
+    let source = local_file(r.dir.path(), "up", 1024 * 1024);
+    r.upload(source);
+    until(|| remote_part(&r.control)).await;
+    let files = r.files();
+    let started = Instant::now();
+    r.st.sessions.close_all_and_wait();
+    let took = started.elapsed();
+    assert!(took >= Duration::from_millis(1900), "{took:?}");
+    assert!(took <= Duration::from_secs(3), "{took:?}");
+    assert_eq!(r.st.sessions.len(), 0);
+    // the channel was closed, so the stuck job ends long before its request times out
+    until(|| !files.has_unfinished()).await;
+    // with nothing left, there is nothing to wait for
+    let started = Instant::now();
+    r.st.sessions.close_all_and_wait();
+    assert!(started.elapsed() < Duration::from_millis(500));
+}
+
+#[tokio::test]
+async fn a_job_stays_with_the_session_it_was_chosen_in() {
+    let r = rig(tree()).await;
+    let home = r.open().await;
+    // what a dialog command holds while its dialog is open
+    let (files, session, paths) = selection(&r.st, &r.id, home.listing, &[0]).unwrap();
+    assert_eq!(paths, [remote("/home/user/docs")]);
+    let (_, _, folder) = shown_folder(&r.st, &r.id, home.listing).unwrap();
+    assert_eq!(folder, remote(HOME));
+    files.session_ended();
+    assert_eq!(
+        code(files.enqueue(session, delete_nothing())),
+        "sftp_session_ended"
+    );
+    // the tab reconnected meanwhile: the old choice never reaches the new connection
+    let control = attach(&r.st, &r.id, tree()).await;
+    assert_eq!(
+        code(files.enqueue(session, Work::Delete { targets: paths })),
+        "sftp_session_ended"
+    );
+    assert!(control.changes().is_empty());
+}
+
+#[tokio::test]
+async fn without_a_shell_no_job_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = AppState::open(Some(dir.path().to_path_buf()));
+    let id = restored(&st);
+    for (id, expected) in [
+        (id.as_str(), "session_not_connected"),
+        ("nope", "not_found"),
+    ] {
+        assert_eq!(code(sftp_delete(&st, id, 1, vec![0])), expected);
+        assert_eq!(
+            code(sftp_download_to(&st, id, vec![remote("/a")], "x".into())),
+            expected
+        );
+        assert_eq!(
+            code(sftp_upload_paths(&st, id, remote("/a"), vec!["x".into()])),
+            expected
+        );
+    }
+    // jobs can be answered, cancelled and cleared without a shell
+    assert_eq!(code(sftp_cancel(&st, &id, 1)), "not_found");
+    assert_eq!(
+        code(sftp_answer(&st, &id, 1, 1, OverwriteAnswer::Skip)),
+        "not_found"
+    );
+    assert!(sftp_clear_finished(&st, &id).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_overtaken_read_does_not_wait_for_the_channel() {
+    let r = rig(tree()).await;
+    let home = r.open().await;
+    r.control.cut();
+    assert_eq!(
+        code(bounded(r.go(NavTarget::Refresh {})).await),
+        "sftp_lost"
+    );
+    let files = r.files();
+    // somebody else is opening the channel
+    let opening = files.hold_opening().await;
+    let soon = Duration::from_millis(50);
+
+    let first = sftp_open(&r.st, &r.id);
+    tokio::pin!(first);
+    assert!(timeout(soon, &mut first).await.is_err(), "it waits");
+    let second = r.go(NavTarget::Refresh {});
+    tokio::pin!(second);
+    assert!(timeout(soon, &mut second).await.is_err(), "it waits");
+    assert_eq!(code(bounded(first).await), "cancelled");
+
+    let notes = index(&home, "notes.txt");
+    let rename = sftp_rename(&r.st, &r.id, home.listing, notes, "todo.txt".into());
+    tokio::pin!(rename);
+    assert!(timeout(soon, &mut rename).await.is_err(), "it waits");
+    assert_eq!(code(bounded(second).await), "cancelled");
+    // a change is not given up for a newer command
+    let third = r.go(NavTarget::Refresh {});
+    tokio::pin!(third);
+    assert!(timeout(soon, &mut third).await.is_err(), "it waits");
+    assert!(timeout(soon, &mut rename).await.is_err(), "it still waits");
+
+    let control = attach(&r.st, &r.id, tree()).await;
+    drop(opening);
+    let (renamed, third) = bounded(async { tokio::join!(rename, third) }).await;
+    assert_eq!(code(renamed), "cancelled");
+    third.unwrap();
+    assert!(control.exists("/home/user/todo.txt"));
+
+    // the end of the session is the reason, not a newer command
+    control.cut();
+    assert_eq!(
+        code(bounded(r.go(NavTarget::Refresh {})).await),
+        "sftp_lost"
+    );
+    let opening = files.hold_opening().await;
+    let read = r.go(NavTarget::Refresh {});
+    tokio::pin!(read);
+    assert!(timeout(soon, &mut read).await.is_err(), "it waits");
+    files.session_ended();
+    assert_eq!(code(bounded(read).await), "sftp_session_ended");
+    drop(opening);
+}
+
+/// The webview chooses no local path: every command of the file panel takes only ids, numbers,
+/// indices and fixed words.
+#[test]
+fn no_sftp_command_takes_a_local_path() {
+    // split so that this file's own text cannot match
+    const ATTR: &str = concat!("#[tauri::", "command");
+    let source = include_str!("../sftp_commands.rs").replace("\r\n", "\n");
+    let source = source.lines().map(str::trim).collect::<Vec<_>>().join("\n");
+    let mut commands = Vec::new();
+    // only an attribute at the start of a line counts, not one named in a comment
+    for after in source.split(&format!("\n{ATTR}")).skip(1) {
+        let signature = after.split(" {\n").next().unwrap();
+        let (_, from_name) = signature.split_once("fn ").unwrap();
+        let (name, rest) = from_name.split_once('(').unwrap();
+        commands.push(name.to_string());
+        assert!(!rest.contains("Path"), "{name}: {rest}");
+        let (parameters, _) = rest.rsplit_once(") ->").unwrap();
+        for parameter in split_parameters(parameters) {
+            let (arg, kind) = parameter.split_once(": ").unwrap();
+            let allowed = match kind {
+                "String" => matches!(arg, "id" | "name"),
+                "State<'_, AppState>"
+                | "AppHandle"
+                | "u64"
+                | "usize"
+                | "Vec<usize>"
+                | "NavTarget"
+                | "OverwriteAnswer"
+                | "UploadKind" => true,
+                _ => false,
+            };
+            assert!(allowed, "{name}: {arg}: {kind}");
+        }
+    }
+    assert_eq!(commands.len(), 10, "{commands:?}");
+
+    // the one text that is a path is a remote one: `NavTarget::Path`
+    let (_, rest) = source.split_once("pub enum NavTarget {").unwrap();
+    let (variants, _) = rest.split_once("\n}").unwrap();
+    let texts: Vec<&str> = variants
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.contains("String"))
+        .collect();
+    assert_eq!(texts, ["Path { text: String },"]);
+}
+
+/// The parameters of a signature (a comma inside `<>` does not separate them).
+fn split_parameters(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let (mut depth, mut start) = (0_i32, 0);
+    for (at, c) in text.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(text[start..at].trim());
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(text[start..].trim());
+    parts.retain(|part| !part.is_empty());
+    parts
 }

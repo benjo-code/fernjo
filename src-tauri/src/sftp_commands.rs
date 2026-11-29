@@ -3,7 +3,11 @@
 //!
 //! # Wire contract
 //!
-//! Every command takes the session id and answers a [`ListingView`]: `{listing, path, crumbs,
+//! Every command takes the session id.
+//!
+//! ## Folders
+//!
+//! These four answer a [`ListingView`]: `{listing, path, crumbs,
 //! entries: [{name, kind, size, modified}], truncated, leftOut}`. `listing` is the id of this
 //! listing; entries are addressed by (listing id, index), so names that are not UTF-8 keep
 //! working. `path`, `crumbs` (`"/"`, then one name per level) and the names are for showing only:
@@ -23,20 +27,67 @@
 //!
 //! The newest command wins: each of them cancels the read of an older one, which answers
 //! `cancelled`. A change that was asked for is made even when a newer command overtakes it (it
-//! then answers `cancelled` instead of the listing). A command that fails keeps the listing shown
-//! before.
+//! then answers `cancelled` instead of the listing). A read (`sftp_open`, `sftp_navigate`) that
+//! is overtaken while the channel is still being opened answers `cancelled` at once. A command
+//! that fails keeps the listing shown before.
 //!
 //! Errors: `not_found` and `session_not_connected` (no running shell, also every RDP tab) for the
 //! session, `listing_stale` for an id that is no longer current or an index outside it, and the
 //! codes of `fernjo_ssh::sftp::SftpError`. A lost channel is opened again by the next command.
+//!
+//! ## Transfers
+//!
+//! A job is one user action. The session runs one at a time, in the order they were made; at most
+//! 100 wait (`too_many_jobs`). Jobs have no answer of their own: the commands below return the
+//! job id, and everything else arrives on the session's channel as `{kind:"job", job}` with the
+//! whole job:
+//!
+//! `{id, op, label, state, filesDone, filesTotal, bytesDone, bytesTotal, current, error, report,
+//! moreLines, question}`. `id` counts up within the tab and is never used twice. `op` is
+//! `download`, `upload` or `delete`; `label` says what it is ("Upload 3 items", "Delete
+//! notes.txt"). `state` is `waiting`, `running`, `done`, `failed` or `cancelled`; every job is
+//! first sent as `waiting`. The counts are 0 until the job has read what it has to do (`current`
+//! is set before that); a delete counts items in `filesDone`/`filesTotal` and no bytes. `current`
+//! is the name being worked on and empty unless the job runs. `error` is a sentence, set only for
+//! `failed`. `report` (at most 100 lines, `moreLines` counts the rest) is empty until the job is
+//! finished; `done` with report lines means items failed or were renamed or skipped. `question`
+//! is `null` or `{id, name, linkTarget}`: the running job waits until it is answered or
+//! cancelled (`linkTarget`: the file a link of that name points to would be replaced). Names in
+//! all of these are fit to be shown.
+//!
+//! The finished jobs of a tab stay listed, also across a reconnect, at most 100 of them (the
+//! oldest go first, without an event).
+//!
+//! * `sftp_delete(id, listing, indices)`: deletes those entries, folders with everything inside.
+//! * `sftp_download(id, listing, indices)`: asks for the target folder in a native dialog, then
+//!   downloads those entries. `null` when the dialog was cancelled.
+//! * `sftp_upload(id, listing, kind)`: asks for files (`kind` `files`) or one folder (`folder`)
+//!   in a native dialog, then uploads them into the folder of that listing. `null` when the
+//!   dialog was cancelled.
+//! * `sftp_cancel(id, job)`: a waiting job ends at once, a running one once it has cleaned up; a
+//!   finished one stays as it is.
+//! * `sftp_answer(id, job, question, answer)`: `answer` is `replace`, `skip`, `replaceAll`,
+//!   `skipAll` or `cancel` (ends the job).
+//! * `sftp_clear_finished(id)`: takes the finished jobs off the list and returns their ids.
+//!
+//! The first three need a running shell and a current listing, both checked before a dialog
+//! opens; a session that ended or reconnected while the dialog was open answers
+//! `sftp_session_ended` and nothing is transferred. The other three also work on a disconnected
+//! tab; an unknown job, or a question that is not open any more, is `not_found`.
+//!
+//! No command takes a local path: the dialogs run here, and `sftp_download_to` and
+//! `sftp_upload_paths` (for the tests and their guards) are not commands.
+
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use fernjo_ssh::sftp::{
-    EntryKind, Listing, RemotePath, SftpClient, SftpError, check_new_name, display_name,
+    EntryKind, Listing, Overwrite, RemotePath, SftpClient, SftpError, check_new_name, display_name,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::commands::CommandError;
-use crate::sessions::{Panel, Shown};
+use crate::sessions::{Files, Panel, Shown, Work};
 use crate::state::AppState;
 
 /// A folder as the panel shows it.
@@ -77,6 +128,38 @@ pub enum NavTarget {
     Crumb { listing: u64, index: usize },
     Refresh {},
     Path { text: String },
+}
+
+/// The user's answer to a question about a file that is there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OverwriteAnswer {
+    Replace,
+    Skip,
+    ReplaceAll,
+    SkipAll,
+    /// Ends the job.
+    Cancel,
+}
+
+impl From<OverwriteAnswer> for Overwrite {
+    fn from(answer: OverwriteAnswer) -> Self {
+        match answer {
+            OverwriteAnswer::Replace => Self::Replace,
+            OverwriteAnswer::Skip => Self::Skip,
+            OverwriteAnswer::ReplaceAll => Self::ReplaceAll,
+            OverwriteAnswer::SkipAll => Self::SkipAll,
+            OverwriteAnswer::Cancel => Self::Cancel,
+        }
+    }
+}
+
+/// What the upload dialog chooses: it cannot offer both at once on Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UploadKind {
+    Files,
+    Folder,
 }
 
 /// A [`NavTarget`] resolved against the panel; what is left needs the server.
@@ -203,7 +286,7 @@ fn view(shown: &Shown) -> ListingView {
 pub async fn sftp_open(state: &AppState, id: &str) -> Result<ListingView, CommandError> {
     let files = state.sessions.files(id)?;
     let (turn, folder) = files.turn(|panel| Ok(panel.folder.cloned()))?;
-    let client = files.client(turn).await?;
+    let client = files.client_for_read(turn).await?;
     let read = async {
         if let Some(folder) = folder {
             match client.list(&folder).await {
@@ -228,7 +311,7 @@ pub async fn sftp_navigate(
 ) -> Result<ListingView, CommandError> {
     let files = state.sessions.files(id)?;
     let (turn, to) = files.turn(|panel| plan(&panel, to))?;
-    let client = files.client(turn).await?;
+    let client = files.client_for_read(turn).await?;
     Ok(view(&*files.show(turn, go(&client, to)).await?))
 }
 
@@ -284,11 +367,162 @@ pub async fn sftp_rename(
     Ok(view(&*files.show(turn, read).await?))
 }
 
+/// What a job about entries of the shown listing starts from: the panel, the connection and the
+/// remote paths. The read of a running command goes on.
+fn selection(
+    state: &AppState,
+    id: &str,
+    listing: u64,
+    indices: &[usize],
+) -> Result<(Arc<Files>, u64, Vec<RemotePath>), CommandError> {
+    let files = state.sessions.files(id)?;
+    let (session, paths) = files.look(|panel| {
+        let shown = current(&panel, listing)?;
+        let mut taken = std::collections::HashSet::new();
+        let paths = indices
+            .iter()
+            .filter(|index| taken.insert(**index))
+            .map(|index| Ok(entry_path(shown, *index)?.0))
+            .collect::<Result<Vec<_>, CommandError>>()?;
+        if paths.is_empty() {
+            return Err(listing_stale());
+        }
+        Ok(paths)
+    })?;
+    Ok((files, session, paths))
+}
+
+/// What an upload into the shown folder starts from.
+fn shown_folder(
+    state: &AppState,
+    id: &str,
+    listing: u64,
+) -> Result<(Arc<Files>, u64, RemotePath), CommandError> {
+    let files = state.sessions.files(id)?;
+    let (session, folder) =
+        files.look(|panel| Ok(current(&panel, listing)?.listing.path.clone()))?;
+    Ok((files, session, folder))
+}
+
+/// The panel of a connected session and the number of its connection.
+#[cfg(test)]
+fn connected(state: &AppState, id: &str) -> Result<(Arc<Files>, u64), CommandError> {
+    let files = state.sessions.files(id)?;
+    let (session, ()) = files.look(|_| Ok(()))?;
+    Ok((files, session))
+}
+
+/// Deletes entries of the shown listing, as a job.
+///
+/// # Errors
+/// `listing_stale` (also for no entry at all), `too_many_jobs`; see the module documentation.
+pub fn sftp_delete(
+    state: &AppState,
+    id: &str,
+    listing: u64,
+    indices: Vec<usize>,
+) -> Result<u64, CommandError> {
+    let (files, session, targets) = selection(state, id, listing, &indices)?;
+    files.enqueue(session, Work::Delete { targets })
+}
+
+/// Downloads `sources` into the local folder `target`, as a job. Not a command: only the dialog
+/// of [`handlers::sftp_download`] chooses a local folder.
+///
+/// # Errors
+/// `too_many_jobs`; see the module documentation.
+#[cfg(test)]
+pub fn sftp_download_to(
+    state: &AppState,
+    id: &str,
+    sources: Vec<RemotePath>,
+    target: PathBuf,
+) -> Result<u64, CommandError> {
+    let (files, session) = connected(state, id)?;
+    files.enqueue(session, Work::Download { sources, target })
+}
+
+/// Uploads the local `sources` into the remote `folder`, as a job. Not a command: only a dialog
+/// or a drop names local files.
+///
+/// # Errors
+/// `too_many_jobs`; see the module documentation.
+#[cfg(test)]
+pub fn sftp_upload_paths(
+    state: &AppState,
+    id: &str,
+    folder: RemotePath,
+    sources: Vec<PathBuf>,
+) -> Result<u64, CommandError> {
+    let (files, session) = connected(state, id)?;
+    files.enqueue(session, Work::Upload { folder, sources })
+}
+
+/// Cancels a job.
+///
+/// # Errors
+/// `not_found`.
+pub fn sftp_cancel(state: &AppState, id: &str, job: u64) -> Result<(), CommandError> {
+    state.sessions.files_any(id)?.cancel(job)
+}
+
+/// Answers the open question of a job.
+///
+/// # Errors
+/// `not_found`.
+pub fn sftp_answer(
+    state: &AppState,
+    id: &str,
+    job: u64,
+    question: u64,
+    answer: OverwriteAnswer,
+) -> Result<(), CommandError> {
+    state
+        .sessions
+        .files_any(id)?
+        .answer(job, question, answer.into())
+}
+
+/// Takes the finished jobs off the list and returns their ids.
+///
+/// # Errors
+/// `not_found`.
+pub fn sftp_clear_finished(state: &AppState, id: &str) -> Result<Vec<u64>, CommandError> {
+    Ok(state.sessions.files_any(id)?.clear_finished())
+}
+
 /// The `#[tauri::command]` wrappers registered in `run()`. All are `async`, so a slow server
-/// never holds the main thread.
+/// never holds the main thread; the native dialogs run on a worker thread (`spawn_blocking`).
 pub mod handlers {
     use super::*;
-    use tauri::State;
+    use crate::import_commands::dialog_override;
+    use tauri::{AppHandle, Manager, State};
+    use tauri_plugin_dialog::{DialogExt, FilePath};
+
+    /// Runs a native dialog off the async threads and makes local paths of what was chosen;
+    /// `None` when it was cancelled. In debug builds `FERNJO_DIALOG_FILE` replaces it.
+    async fn pick(
+        app: &AppHandle,
+        dialog: impl FnOnce(AppHandle) -> Option<Vec<FilePath>> + Send + 'static,
+    ) -> Result<Option<Vec<PathBuf>>, CommandError> {
+        if let Some(path) = dialog_override() {
+            return Ok(Some(vec![path]));
+        }
+        let app = app.clone();
+        let picked = tauri::async_runtime::spawn_blocking(move || dialog(app))
+            .await
+            .map_err(|_| CommandError::internal())?;
+        picked
+            .map(|paths| paths.into_iter().map(local_path).collect())
+            .transpose()
+    }
+
+    fn local_path(picked: FilePath) -> Result<PathBuf, CommandError> {
+        picked.into_path().map_err(|_| CommandError {
+            code: "file_unreadable".to_string(),
+            message: "the chosen file is not a local file".to_string(),
+        })
+    }
 
     #[tauri::command]
     pub async fn sftp_open(
@@ -326,6 +560,109 @@ pub mod handlers {
         name: String,
     ) -> Result<ListingView, CommandError> {
         super::sftp_rename(&state, &id, listing, index, name).await
+    }
+
+    #[tauri::command]
+    pub async fn sftp_delete(
+        state: State<'_, AppState>,
+        id: String,
+        listing: u64,
+        indices: Vec<usize>,
+    ) -> Result<u64, CommandError> {
+        super::sftp_delete(&state, &id, listing, indices)
+    }
+
+    /// The target folder comes from a dialog that starts at the folder used last in this run.
+    #[tauri::command]
+    pub async fn sftp_download(
+        app: AppHandle,
+        id: String,
+        listing: u64,
+        indices: Vec<usize>,
+    ) -> Result<Option<u64>, CommandError> {
+        let state = app.state::<AppState>();
+        // everything that can refuse does so before the dialog
+        let (files, session, sources) = selection(&state, &id, listing, &indices)?;
+        files.check_room(session)?;
+        let last = state
+            .last_download_dir
+            .lock()
+            .map_err(|_| CommandError::internal())?
+            .clone();
+        let picked = pick(&app, move |app| {
+            let mut dialog = app.dialog().file();
+            if let Some(last) = last {
+                dialog = dialog.set_directory(last);
+            }
+            dialog.blocking_pick_folder().map(|folder| vec![folder])
+        })
+        .await?;
+        let Some(target) = picked.and_then(|paths| paths.into_iter().next()) else {
+            return Ok(None);
+        };
+        *state
+            .last_download_dir
+            .lock()
+            .map_err(|_| CommandError::internal())? = Some(target.clone());
+        // on the connection the entries were chosen on, or not at all
+        files
+            .enqueue(session, Work::Download { sources, target })
+            .map(Some)
+    }
+
+    /// The target is the folder the panel showed when the action started.
+    #[tauri::command]
+    pub async fn sftp_upload(
+        app: AppHandle,
+        id: String,
+        listing: u64,
+        kind: UploadKind,
+    ) -> Result<Option<u64>, CommandError> {
+        let state = app.state::<AppState>();
+        let (files, session, folder) = shown_folder(&state, &id, listing)?;
+        files.check_room(session)?;
+        let picked = pick(&app, move |app| {
+            let dialog = app.dialog().file();
+            match kind {
+                UploadKind::Files => dialog.blocking_pick_files(),
+                UploadKind::Folder => dialog.blocking_pick_folder().map(|folder| vec![folder]),
+            }
+        })
+        .await?;
+        match picked {
+            Some(sources) if !sources.is_empty() => files
+                .enqueue(session, Work::Upload { folder, sources })
+                .map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    #[tauri::command]
+    pub async fn sftp_cancel(
+        state: State<'_, AppState>,
+        id: String,
+        job: u64,
+    ) -> Result<(), CommandError> {
+        super::sftp_cancel(&state, &id, job)
+    }
+
+    #[tauri::command]
+    pub async fn sftp_answer(
+        state: State<'_, AppState>,
+        id: String,
+        job: u64,
+        question: u64,
+        answer: OverwriteAnswer,
+    ) -> Result<(), CommandError> {
+        super::sftp_answer(&state, &id, job, question, answer)
+    }
+
+    #[tauri::command]
+    pub async fn sftp_clear_finished(
+        state: State<'_, AppState>,
+        id: String,
+    ) -> Result<Vec<u64>, CommandError> {
+        super::sftp_clear_finished(&state, &id)
     }
 }
 

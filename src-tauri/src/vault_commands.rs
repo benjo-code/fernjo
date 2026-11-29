@@ -1858,6 +1858,10 @@ mod tests {
         out
     }
 
+    fn remote(path: &str) -> fernjo_ssh::sftp::RemotePath {
+        fernjo_ssh::sftp::RemotePath::new(path.as_bytes().to_vec()).unwrap()
+    }
+
     type Call = Box<dyn Fn(&World) -> String>;
 
     /// Every command function, called with sentinel secrets in play. When a command is
@@ -2145,6 +2149,92 @@ mod tests {
                     0,
                     "renamed".into(),
                 ))
+            }),
+            // the transfer queue: each job runs to its end, and its events are scanned too
+            entry("sftp_delete", |w| {
+                use crate::sftp_commands::tests::{guard_events, guard_session_with_events};
+                let (id, events) = guard_session_with_events(&w.st);
+                let open = block_on(crate::sftp_commands::sftp_open(&w.st, &id)).unwrap();
+                let r = crate::sftp_commands::sftp_delete(&w.st, &id, open.listing, vec![0]);
+                assert!(r.is_ok(), "{r:?}");
+                format!("{}{}", j(r), guard_events(&w.st, &id, &events))
+            }),
+            entry("sftp_download_to", |w| {
+                use crate::sftp_commands::tests::{guard_events, guard_session_with_events};
+                let (id, events) = guard_session_with_events(&w.st);
+                let target = tempfile::tempdir().unwrap();
+                let r = crate::sftp_commands::sftp_download_to(
+                    &w.st,
+                    &id,
+                    vec![remote("/home/user/notes.txt")],
+                    target.path().to_path_buf(),
+                );
+                assert!(r.is_ok(), "{r:?}");
+                let seen = guard_events(&w.st, &id, &events);
+                assert!(target.path().join("notes.txt").exists(), "{seen}");
+                format!("{}{seen}", j(r))
+            }),
+            entry("sftp_upload_paths", |w| {
+                use crate::sftp_commands::tests::{guard_events, guard_session_with_events};
+                let (id, events) = guard_session_with_events(&w.st);
+                let source = w._dir.path().join("table-upload");
+                fs::write(&source, "x").unwrap();
+                let r = crate::sftp_commands::sftp_upload_paths(
+                    &w.st,
+                    &id,
+                    remote("/home/user"),
+                    vec![source],
+                );
+                assert!(r.is_ok(), "{r:?}");
+                format!("{}{}", j(r), guard_events(&w.st, &id, &events))
+            }),
+            entry("sftp_cancel", |w| {
+                use crate::sftp_commands::tests::guard_session_with_events;
+                let (id, events) = guard_session_with_events(&w.st);
+                let open = block_on(crate::sftp_commands::sftp_open(&w.st, &id)).unwrap();
+                let job =
+                    crate::sftp_commands::sftp_delete(&w.st, &id, open.listing, vec![0]).unwrap();
+                let r = crate::sftp_commands::sftp_cancel(&w.st, &id, job);
+                assert!(r.is_ok(), "{r:?}");
+                format!("{}{}", j(r), dump(&events))
+            }),
+            entry("sftp_answer", |w| {
+                use crate::sftp_commands::tests::{guard_events, guard_session_with_events};
+                let (id, events) = guard_session_with_events(&w.st);
+                let target = tempfile::tempdir().unwrap();
+                fs::write(target.path().join("notes.txt"), "mine").unwrap();
+                let job = crate::sftp_commands::sftp_download_to(
+                    &w.st,
+                    &id,
+                    vec![remote("/home/user/notes.txt")],
+                    target.path().to_path_buf(),
+                )
+                .unwrap();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while !dump(&events).contains("\"question\":{") {
+                    assert!(std::time::Instant::now() < deadline, "no question");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                // the first question of a session
+                let r = crate::sftp_commands::sftp_answer(
+                    &w.st,
+                    &id,
+                    job,
+                    1,
+                    crate::sftp_commands::OverwriteAnswer::Skip,
+                );
+                assert!(r.is_ok(), "{r:?}");
+                format!("{}{}", j(r), guard_events(&w.st, &id, &events))
+            }),
+            entry("sftp_clear_finished", |w| {
+                use crate::sftp_commands::tests::{guard_events, guard_session_with_events};
+                let (id, events) = guard_session_with_events(&w.st);
+                let open = block_on(crate::sftp_commands::sftp_open(&w.st, &id)).unwrap();
+                crate::sftp_commands::sftp_delete(&w.st, &id, open.listing, vec![0]).unwrap();
+                let seen = guard_events(&w.st, &id, &events);
+                let r = crate::sftp_commands::sftp_clear_finished(&w.st, &id);
+                assert_eq!(r.as_deref().ok(), Some(&[1][..]), "{r:?}");
+                format!("{}{seen}", j(r))
             }),
             entry("import_inspect", |w| {
                 let xml = w._dir.path().join("table.xml");
@@ -2495,7 +2585,7 @@ mod tests {
     /// no `table()` entry. Each is exempt for the stated reason: no secret type appears in
     /// its signature (`choose_data_folder` returns `DataFolderInfo`, `restart_app` nothing; it
     /// takes the `Window`, which needs the running app just the same).
-    const APP_HANDLE_EXEMPT: [(&str, &str); 10] = [
+    const APP_HANDLE_EXEMPT: [(&str, &str); 12] = [
         (
             "choose_data_folder",
             "takes an AppHandle; returns only DataFolderInfo",
@@ -2530,6 +2620,14 @@ mod tests {
             "update_open_release_page",
             "takes an AppHandle; returns nothing",
         ),
+        (
+            "sftp_download",
+            "native dialog needs an AppHandle; returns only the job id",
+        ),
+        (
+            "sftp_upload",
+            "native dialog needs an AppHandle; returns only the job id",
+        ),
     ];
 
     /// Plain functions that `table()` calls but that are deliberately not IPC commands:
@@ -2539,12 +2637,16 @@ mod tests {
     /// `import_begin`, `export_connections_to`, `export_backup_to` and `export_mremoteng_to`
     /// take a path as well: the webview must never choose the file to read or write, only the
     /// native dialogs do.
-    const NOT_A_COMMAND: [&str; 5] = [
+    /// So do `sftp_download_to` and `sftp_upload_paths` (the target and the sources of a
+    /// transfer).
+    const NOT_A_COMMAND: [&str; 7] = [
         "apply_data_folder",
         "import_begin",
         "export_connections_to",
         "export_backup_to",
         "export_mremoteng_to",
+        "sftp_download_to",
+        "sftp_upload_paths",
     ];
 
     #[test]
