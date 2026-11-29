@@ -2,7 +2,7 @@
 
 Date: 2026-11-28. Milestone 16 in [`Docs/roadmap.json`](../../roadmap.json).
 
-Marks: **(owner)** = chosen by the owner in the design talk, or proposed there and accepted. **(call)** = decided while writing this document; the owner may overrule it. Everything not marked comes from the roadmap entry or from how fernjo already works.
+Marks: **(owner)** = chosen by the owner in the design talk, or proposed there and accepted. **(call)** = decided while writing this document, or added while building it; the owner may overrule it. Everything not marked comes from the roadmap entry or from how fernjo already works.
 
 ## Intent
 
@@ -93,6 +93,8 @@ The SFTP channel opens the first time the panel is opened on a connected tab: a 
 
 Request timeout 60 s (**call**). A timeout counts as a lost SFTP channel: the channel is torn down and every job of the session ends. The next action opens a new one.
 
+Added while building (**call**): the copying is one task that runs both directions, so both stop at once. Data that `russh-sftp` does not take within 5 s stops it (the terminal can stand still that long after a bad packet). A listing that meets a silent server ends first with `listing_failed`, because its own 60 s started earlier; the channel counts as lost when a later request times out.
+
 ### Remote paths and listings
 
 Rust keeps the listing the panel shows: a listing id, the folder as bytes and the entries. The webview addresses entries as (listing id, index); an id that is no longer current answers `listing_stale` and the panel reloads. So names that are not UTF-8 keep working.
@@ -105,6 +107,7 @@ Reading a folder for the panel:
 - Names longer than 1024 bytes, and names containing `/` or NUL, are left out and counted in a notice. `.` and `..` are ignored. The server's `longname` is ignored.
 - All names of one listing together at most 4 MiB; 100 empty replies in a row end the read with an error; the whole read ends after 60 s. A new navigation cancels a running read.
 - Names are shown with control characters and bidirectional override characters replaced by a visible mark (**call**).
+- A path that cannot be listed because it is not a folder says so; that costs one more request after the failure (**call**).
 - Shown per entry: kind (folder, file, link, other), name, size, modification time. Hidden files are always shown (**call**). Sorting is done in the UI, folders first.
 
 ### New folder, rename, delete
@@ -112,6 +115,7 @@ Reading a folder for the panel:
 - A new name must be non-empty, at most 255 bytes, without `/` or NUL, and not `.` or `..`.
 - Rename never replaces: an existing target answers `name_exists` (checked before the request, because servers differ).
 - Delete asks first and names what goes ("Folders are deleted with everything inside. This cannot be undone."). It runs as a job with progress and cancel and never follows a link (it removes the link). It walks everything first, under the job limits below, and only then deletes, from the inside out. What was already deleted stays deleted.
+- Every job that walks the server asks about each folder itself, without following links, before it opens it, because some servers list a link by what it points to (**call**; one more request per folder). A folder that could not be read completely is not removed.
 
 ### Transfers
 
@@ -122,6 +126,8 @@ Reading a folder for the panel:
 
 **Overwrite question.** When a file exists at the target, the job pauses and asks: Replace, Skip, Replace all, Skip all, or cancel the job. Existing folders are merged without a question. A file where a folder must go, or the reverse, fails that item.
 
+"Replace all" answered to a question about a plain file does not cover a file behind a link: the first such file asks again (**call**; it can be anywhere on the server). "Skip all" covers everything.
+
 **Download.** Each download asks for the target folder in a native dialog that starts at the folder used last in this run (**call**: not stored).
 
 - Each file is written to a new temporary file next to its target (`….<16 hex>.fernjo-part`, created exclusively) and renamed into place when complete. Cancel and failure remove it. A crash can leave one behind; fernjo does not sweep the user's folders.
@@ -130,6 +136,9 @@ Reading a folder for the panel:
 - A file stops with an error when the server sends more than its announced size plus 64 MiB, more than was asked for, or an empty data reply.
 - A file that ends **before** its announced size fails ("the file changed or the server stopped early") and is not renamed into place (**call**). A server that announces no size is believed at the end of file, up to 64 MiB.
 - File modes and times are not copied (**call**).
+- Each file is also asked about, without following links, right before it is opened, so a link listed as a file is not downloaded, and the announced size is the current one (**call**).
+- On Unix the temporary file is open to its owner only while it is written. A local file that is replaced keeps its permission bits (never setuid, setgid or sticky); a new one gets the usual default. Nothing is copied from the server (**call**).
+- The data is flushed to the disk before the file takes its name (**call**).
 
 **Local names.** Every name from the server passes one pure function, per platform:
 
@@ -142,6 +151,8 @@ Reading a folder for the panel:
 | not valid UTF-8 | Linux keeps the bytes; Windows and macOS replace them |
 | longer than the platform allows | skipped |
 | two names of one job that mean the same file to this file system (equal, differing only in letter case on Windows and macOS, or only in Unicode form on macOS) | the later one gets ` (2)`, ` (3)`, … |
+| direction override and isolate characters U+202A–U+202E and U+2066–U+2069 (the marks U+061C, U+200E and U+200F stay) | replaced by `_` (**call**: a name must not pose as another file type) |
+| an entry already there whose name on disk differs from the wanted one by more than letter case (macOS: or Unicode form), for example a Windows 8.3 short name | never replaced or merged into: the download gets the next free ` (n)` name and a report line; if the folder cannot be read to find that out, the item fails (**call**) |
 
 A job never replaces a file it wrote itself, also after "Replace all": it recognises its own files by what the file system reports, not only by comparing names (**call**).
 
@@ -155,6 +166,10 @@ Changed and skipped names appear in the report.
 - Every other link in the way fails the item and says why (**call**): a link where a folder goes (a folder upload never writes through a link; the user can open the link and upload into it), a link to a folder where a file goes, and a link that points nowhere.
 - A folder that refuses new files fails the item with a message that says why; fernjo does not fall back to writing over the original (**call**).
 - Cancel and failure remove the temporary file. If the connection is gone it stays, and the report names it.
+- The temporary file of a replacement is opened with the owner's bits of the old file only; all of its permission bits, including setuid, setgid and sticky, are set after the last write and before the close (**call**). A temporary name is never a Windows device name.
+- A name the server does not list in the folder, although it finds something under it (letter case, Unicode form, short names), is never replaced, merged into or asked about: the item gets ` (n)` and a report line. A numbered upload name only ever takes a free name. If the folder cannot be listed, an existing item fails (**call**).
+- What was approved is looked at again right before the rename (same type, size, permissions and time); something else there is decided again, which may ask, at most three times. After a question, the folders between the target folder and the item are checked again to be real folders (**call**).
+- Without `posix-rename`, removing and renaming run in a task of their own, so a job that is dropped between them still finishes both (**call**).
 - Inside a local folder, links are not followed (reported). A link chosen or dropped directly is followed (**call**). Only regular files and folders are read.
 
 ### Session lifetime
@@ -162,6 +177,7 @@ Changed and skipped names appear in the report.
 - Files state belongs to the session. Closing the tab, a lost connection, the end of the shell, a page reload and quitting the app end every job and remove local temporary files. Remote temporary files are removed where the connection still allows it.
 - Quit, restart and update install wait for that clean-up, at most 2 s (**call**). After a crash, and after a quit from the macOS Dock, a log out or a shutdown (which end the app without any event), temporary files can stay behind.
 - Closing a tab with a running or waiting job asks first (**call**).
+- Quit and restart wait when the app exits, an update install after it has begun and before it replaces the files; the close dialog itself does not block (**call**). A job whose channel closes while it waits for an answer ends as failed.
 - A shell that ends while a job is unfinished does not count as a clean end, so "Close the tab when the shell exits" keeps the tab and the user sees what was cut off (**call**). Rust decides this, as it does today.
 - After a disconnect the finished and failed jobs stay listed. After a reconnect the panel, if open, reloads the folder it showed.
 
@@ -176,11 +192,15 @@ Job snapshots travel on the session's existing channel as a new event kind. The 
 ### UI
 
 - **Files** is a labelled button at the right end of the tab strip, enabled for a connected SSH tab; shortcut Ctrl+Shift+E, Cmd+E on macOS, listed in Settings (**call**).
+- The button and the shortcut also work on a disconnected SSH tab whose panel is open, so it can be closed (**call**).
 - The panel sits right of the terminal, resizable with `Splitter` (width kept with the other layout sizes; it never leaves the terminal less than a usable minimum). Open or closed is per tab and not stored (**call**).
 - Header: Up, Refresh, the path (breadcrumb, click to type), Upload…, Download, New folder.
 - List with Name, Size, Modified, sortable. Selection as in the tree (click, Ctrl or Cmd+click, Shift+click and Shift+arrows).
 - Double-click or Enter opens a folder (or a link to one) and downloads a file (**call**). Keys in the list: arrows, Backspace (up), F2, Delete, F5, Ctrl or Cmd+A. Context menu with the same actions. Plain Ctrl+letter keeps belonging to the shell while the terminal has the focus.
 - Transfer list below the file list: what, progress, cancel, the report, "Clear finished". The overwrite question appears on its job.
+- An action on entries carries the listing id they were chosen in, so an old index is never applied to a newer listing. While a rename or new-folder dialog, the delete confirmation or a menu is open, the panel does not refresh by itself (**call**).
+- A new overwrite question takes the focus, on Skip, only when the focus is already in the panel; from the terminal an Enter meant for the shell must not answer it (**call**).
+- While the panel is shown, F5 outside the terminal never reloads the app; in the list and its menu it refreshes (**call**).
 - Errors are sentences that say what to do next.
 
 ### Limits
