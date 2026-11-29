@@ -175,8 +175,10 @@ describe("FilesStore", () => {
     expect(setup().files.step("t", 1, false)).toBeNull();
   });
 
-  test("a new listing clears the selection", async () => {
-    const s = await opened();
+  test("another folder clears the selection and the keyboard position", async () => {
+    const s = await opened({
+      sftpNavigate: async () => remoteListing(ENTRIES, { listing: 2, path: "/home" }),
+    });
     s.files.selectAll("t");
     await s.files.go("t", { to: "up" });
     expect(picked(s.files)).toEqual([]);
@@ -184,17 +186,133 @@ describe("FilesStore", () => {
     expect(picked(s.files)).toEqual([2]);
   });
 
+  test("the same folder read again keeps selection, anchor and cursor", async () => {
+    // sizes and times may move; the entries are the same
+    const moved = ENTRIES.map((e) => ({ ...e, size: 1, modified: 1 }));
+    const s = await opened({
+      sftpNavigate: async () => remoteListing(moved, { listing: 2 }),
+    });
+    // rows: beta(1) Delta(3) alpha(2) link(4) zeta(0)
+    s.files.select("t", 3, none);
+    s.files.select("t", 2, { toggle: false, range: true });
+    s.files.job("t", transferJob(1, { state: "done" }));
+    await tick();
+    expect(s.files.of("t").listing?.listing).toBe(2);
+    expect(picked(s.files)).toEqual([2, 3]);
+    expect(s.files.selection("t")).toEqual({ listing: 2, indices: [3, 2] });
+    // the cursor is still on alpha, the anchor still on Delta
+    expect(s.files.step("t", 1, true)).toBe(4);
+    expect(picked(s.files)).toEqual([2, 3, 4]);
+  });
+
+  test.each([
+    ["a name", [{ ...ENTRIES[0]!, name: "other" }, ...ENTRIES.slice(1)]],
+    ["a kind", [{ ...ENTRIES[0]!, kind: "link" as const }, ...ENTRIES.slice(1)]],
+    ["the order", [ENTRIES[1]!, ENTRIES[0]!, ...ENTRIES.slice(2)]],
+    ["the number", ENTRIES.slice(0, 4)],
+  ])("a change of %s clears the selection", async (_what, entries) => {
+    const s = await opened({ sftpNavigate: async () => remoteListing(entries, { listing: 2 }) });
+    s.files.select("t", 2, none);
+    s.files.job("t", transferJob(1, { state: "done" }));
+    await tick();
+    expect(s.files.of("t").listing?.listing).toBe(2);
+    expect(picked(s.files)).toEqual([]);
+    expect(s.files.selection("t")).toBeNull();
+    // neither the cursor nor the anchor is left
+    s.files.select("t", 3, { toggle: false, range: true });
+    expect(picked(s.files)).toEqual([3]);
+  });
+
+  test("nothing captured before a refresh is sent under the new listing", async () => {
+    const stale = async () => {
+      throw apiError("listing_stale", "Out of date.");
+    };
+    let listings = 1;
+    const s = await opened({
+      // the reads after the job show another file at nearly every index
+      sftpNavigate: async (_id, to) => {
+        if (to.to === "entry") return stale();
+        return remoteListing([...ENTRIES].reverse(), { listing: ++listings });
+      },
+      sftpRename: stale,
+      sftpDelete: stale,
+      sftpDownload: stale,
+    });
+    s.files.select("t", 0, none);
+    const captured = s.files.selection("t")!;
+    expect(captured).toEqual({ listing: 1, indices: [0] });
+    s.files.job("t", transferJob(1, { state: "done" }));
+    await tick();
+    expect(s.files.of("t").listing?.listing).toBe(2);
+
+    await s.files.rename("t", captured.listing, 0, "new.txt");
+    await tick();
+    await s.files.remove("t", captured.listing, captured.indices);
+    await tick();
+    await s.files.download("t", captured);
+    await tick();
+    // index 0 was a file at capture time and is a link now: the new listing is not asked
+    await s.files.activate("t", captured.listing, 0);
+    await tick();
+
+    expect(s.calls.sftpRename).toEqual([["s-t", 1, 0, "new.txt"]]);
+    expect(s.calls.sftpDelete).toEqual([["s-t", 1, [0]]]);
+    expect(s.calls.sftpDownload).toEqual([["s-t", 1, [0]]]);
+    const refresh = ["s-t", { to: "refresh" }];
+    // every refusal was followed by a fresh read
+    expect(s.calls.sftpNavigate).toEqual([
+      refresh,
+      refresh,
+      refresh,
+      refresh,
+      ["s-t", { to: "entry", listing: 1, index: 0 }],
+      refresh,
+    ]);
+    expect(s.files.of("t").error).toBeNull();
+  });
+
+  test("an old index is judged by Rust, not by the new listing", async () => {
+    const s = await opened({
+      sftpNavigate: async () => remoteListing([...ENTRIES].reverse(), { listing: 2 }),
+    });
+    await s.files.go("t", { to: "refresh" });
+    // index 4 of the new listing is called zeta.txt: that says nothing about the old index 4
+    await s.files.rename("t", 1, 4, "zeta.txt");
+    // an index outside the new listing still goes to Rust under the old id
+    await s.files.rename("t", 1, 9, "x");
+    await s.files.activate("t", 1, 9);
+    expect(s.calls.sftpRename).toEqual([
+      ["s-t", 1, 4, "zeta.txt"],
+      ["s-t", 1, 9, "x"],
+    ]);
+    expect(s.calls.sftpNavigate.at(-1)).toEqual(["s-t", { to: "entry", listing: 1, index: 9 }]);
+    expect(s.calls.sftpDownload).toEqual([]);
+  });
+
+  test("download without a choice takes the selection and listing of that moment", async () => {
+    const s = await opened({
+      sftpNavigate: async () => remoteListing([...ENTRIES].reverse(), { listing: 2 }),
+    });
+    s.files.select("t", 2, none);
+    await s.files.go("t", { to: "refresh" });
+    await s.files.download("t");
+    expect(s.calls.sftpDownload).toEqual([]);
+    s.files.select("t", 0, none);
+    await s.files.download("t");
+    expect(s.calls.sftpDownload).toEqual([["s-t", 2, [0]]]);
+  });
+
   test("activating a file downloads it, a folder opens it", async () => {
     const s = await opened({ sftpDownload: async () => 1 });
-    await s.files.activate("t", 2);
+    await s.files.activate("t", 1, 2);
     expect(s.calls.sftpDownload).toEqual([["s-t", 1, [2]]]);
     expect(s.calls.sftpNavigate).toEqual([]);
 
-    await s.files.activate("t", 1);
+    await s.files.activate("t", 1, 1);
     expect(s.calls.sftpNavigate).toEqual([["s-t", { to: "entry", listing: 1, index: 1 }]]);
-    await s.files.activate("t", 4);
+    await s.files.activate("t", 2, 4);
     expect(s.calls.sftpNavigate[1]).toEqual(["s-t", { to: "entry", listing: 2, index: 4 }]);
-    await s.files.activate("t", 9);
+    await s.files.activate("t", 3, 9);
     expect(s.calls.sftpNavigate).toHaveLength(2);
     expect(s.calls.sftpDownload).toHaveLength(1);
   });
@@ -259,12 +377,12 @@ describe("FilesStore", () => {
       throw apiError("listing_stale", "Out of date.");
     };
     const s = await opened({ sftpDownload: stale, sftpRename: stale });
-    await s.files.download("t", [0]);
+    await s.files.download("t", { listing: 1, indices: [0] });
     await tick();
     expect(s.calls.sftpNavigate).toEqual([["s-t", { to: "refresh" }]]);
     expect(s.files.of("t")).toMatchObject({ busy: false, error: null });
 
-    await s.files.rename("t", 0, "new.txt");
+    await s.files.rename("t", 2, 0, "new.txt");
     await tick();
     expect(s.calls.sftpNavigate).toHaveLength(2);
     expect(s.files.of("t").error).toBeNull();
@@ -287,15 +405,15 @@ describe("FilesStore", () => {
     const s = await opened();
     await s.files.newFolder("t", "docs");
     expect(s.calls.sftpNewFolder).toEqual([["s-t", 1, "docs"]]);
-    await s.files.rename("t", 0, "new.txt");
+    await s.files.rename("t", 2, 0, "new.txt");
     expect(s.calls.sftpRename).toEqual([["s-t", 2, 0, "new.txt"]]);
     expect(s.files.of("t").listing?.listing).toBe(3);
   });
 
   test("an unchanged name is not sent", async () => {
     const s = await opened();
-    await s.files.rename("t", 0, "zeta.txt");
-    await s.files.rename("t", 9, "x");
+    await s.files.rename("t", 1, 0, "zeta.txt");
+    await s.files.rename("t", 1, 9, "x");
     expect(s.calls.sftpRename).toEqual([]);
   });
 
@@ -309,7 +427,7 @@ describe("FilesStore", () => {
     expect(s.calls.sftpNavigate).toEqual([["s-t", { to: "refresh" }]]);
     expect(s.files.of("t")).toMatchObject({ busy: false, error: "The connection was lost." });
     expect(s.files.of("t").listing?.listing).toBe(2);
-    await s.files.rename("t", 0, "new.txt");
+    await s.files.rename("t", 2, 0, "new.txt");
     await tick();
     expect(s.calls.sftpNavigate).toHaveLength(2);
     expect(s.files.of("t").error).toBe("The connection was lost.");
@@ -378,6 +496,82 @@ describe("FilesStore", () => {
     // one refresh for both, after the reply
     expect(s.calls.sftpNavigate.map((c) => c[1])).toEqual([{ to: "up" }, { to: "refresh" }]);
     expect(s.files.of("t").listing?.listing).toBe(3);
+  });
+
+  /** Navigations answer only when the test says so, in the order they were sent. */
+  async function held() {
+    const replies: ReturnType<typeof deferred<RemoteListing>>[] = [];
+    const s = await opened({
+      sftpNavigate: () => {
+        const reply = deferred<RemoteListing>();
+        replies.push(reply);
+        return reply.promise;
+      },
+    });
+    const sent = () => s.calls.sftpNavigate.map((c) => (c[1] as { to: string }).to);
+    const denied = apiError("remote_denied", "Permission denied.");
+    return { ...s, replies, sent, denied };
+  }
+
+  test("a running refresh that a failed request overtook is made up", async () => {
+    const s = await held();
+    s.files.job("t", transferJob(1, { state: "done" }));
+    const going = s.files.go("t", { to: "up" });
+    s.replies[1]!.reject(s.denied);
+    await going;
+    expect(s.sent()).toEqual(["refresh", "up", "refresh"]);
+    s.replies[2]!.resolve(remoteListing([], { listing: 2 }));
+    await tick();
+    expect(s.files.of("t")).toMatchObject({ busy: false, error: "Permission denied." });
+    expect(s.files.of("t").listing?.listing).toBe(2);
+    expect(s.sent()).toHaveLength(3);
+  });
+
+  test("a waiting refresh that a failed request overtook is made up", async () => {
+    const s = await held();
+    const first = s.files.go("t", { to: "up" });
+    s.files.job("t", transferJob(1, { state: "done" }));
+    const second = s.files.go("t", { to: "path", text: "x" });
+    s.replies[1]!.reject(apiError("cancelled", "Cancelled."));
+    await second;
+    expect(s.sent()).toEqual(["up", "path", "refresh"]);
+    s.replies[0]!.reject(s.denied);
+    await first;
+    expect(s.files.of("t")).toMatchObject({ busy: true, error: null });
+  });
+
+  test("a listing that arrives covers the refresh it overtook", async () => {
+    const s = await held();
+    s.files.job("t", transferJob(1, { state: "done" }));
+    const going = s.files.go("t", { to: "up" });
+    s.replies[1]!.resolve(remoteListing([], { listing: 2 }));
+    await going;
+    // and a later failure does not bring it back
+    const again = s.files.go("t", { to: "up" });
+    s.replies[2]!.reject(s.denied);
+    await again;
+    await tick();
+    expect(s.sent()).toEqual(["refresh", "up", "up"]);
+  });
+
+  test("a failed refresh is not repeated", async () => {
+    const s = await held();
+    s.files.job("t", transferJob(1, { state: "done" }));
+    s.replies[0]!.reject(s.denied);
+    await tick();
+    expect(s.sent()).toEqual(["refresh"]);
+    expect(s.files.of("t")).toMatchObject({ busy: false, error: "Permission denied." });
+    const going = s.files.go("t", { to: "up" });
+    s.replies[1]!.reject(s.denied);
+    await going;
+    expect(s.sent()).toEqual(["refresh", "up"]);
+
+    // unless another job ended while it ran
+    s.files.job("t", transferJob(2, { state: "done" }));
+    s.files.job("t", transferJob(3, { state: "done" }));
+    s.replies[2]!.reject(s.denied);
+    await tick();
+    expect(s.sent()).toEqual(["refresh", "up", "refresh", "refresh"]);
   });
 
   test("a job that ends with the session says nothing about the refresh", async () => {
@@ -471,13 +665,16 @@ describe("FilesStore", () => {
 
   test("delete and download take the selection in row order", async () => {
     const s = await opened({ sftpDelete: async () => 1, sftpDownload: async () => 2 });
-    await s.files.remove("t");
+    expect(s.files.selection("t")).toBeNull();
+    await s.files.remove("t", 1, []);
     await s.files.download("t");
+    await s.files.download("t", { listing: 1, indices: [] });
     expect(s.calls.sftpDelete).toEqual([]);
     expect(s.calls.sftpDownload).toEqual([]);
     s.files.select("t", 0, none);
     s.files.select("t", 1, { toggle: true, range: false });
-    await s.files.remove("t");
+    const { listing, indices } = s.files.selection("t")!;
+    await s.files.remove("t", listing, indices);
     await s.files.download("t");
     expect(s.calls.sftpDelete).toEqual([["s-t", 1, [1, 0]]]);
     expect(s.calls.sftpDownload).toEqual([["s-t", 1, [1, 0]]]);
@@ -490,7 +687,7 @@ describe("FilesStore", () => {
       sftpUploadDropped: async () => 3,
     });
     await s.files.upload("t", "folder");
-    await s.files.download("t", [0]);
+    await s.files.download("t", { listing: 1, indices: [0] });
     await s.files.uploadDropped("t", 7);
     expect(s.calls.sftpUpload).toEqual([["s-t", 1, "folder"]]);
     expect(s.calls.sftpUploadDropped).toEqual([["s-t", 1, 7]]);

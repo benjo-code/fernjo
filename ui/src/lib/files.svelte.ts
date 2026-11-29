@@ -30,6 +30,15 @@ export interface TabFiles {
 
 export type SortKey = TabFiles["sort"]["key"];
 
+/**
+ * Entries chosen for an action: indices together with the id of the listing they were read from.
+ * A listing can be replaced at any time, so the two are only ever taken and passed on together.
+ */
+export interface EntryChoice {
+  listing: number;
+  indices: number[];
+}
+
 /** As many finished jobs as Rust keeps per tab; it drops the oldest without an event. */
 const MAX_FINISHED = 100;
 
@@ -38,6 +47,15 @@ const SESSION_OVER = new Set(["session_not_connected", "sftp_session_ended"]);
 
 function unfinished(job: TransferJob): boolean {
   return job.state === "waiting" || job.state === "running";
+}
+
+/** The same folder with the same entries: every index still names the same row. */
+function sameRows(a: RemoteListing, b: RemoteListing): boolean {
+  return (
+    a.path === b.path &&
+    a.entries.length === b.entries.length &&
+    a.entries.every((e, i) => e.name === b.entries[i]!.name && e.kind === b.entries[i]!.kind)
+  );
 }
 
 function trim(jobs: TransferJob[]): TransferJob[] {
@@ -62,8 +80,10 @@ class Tab {
   connected = false;
   /** Number of the latest listing request; older replies are dropped. */
   latest = 0;
-  /** A refresh waits for the running request to end. */
-  stale = false;
+  /** Something may have changed that no listing applied here shows: read the folder again. */
+  owed = false;
+  /** That came after the latest request was sent, so its listing may not show it either. */
+  newer = false;
   /** Where a Shift range starts, and the row the keyboard moves from. */
   anchor: number | null = null;
   cursor: number | null = null;
@@ -97,12 +117,15 @@ export class FilesStore implements SessionListener {
   }
 
   /** Double click or Enter: a file is downloaded, everything else is opened (Rust decides). */
-  async activate(tabId: string, index: number): Promise<void> {
-    const listing = this.of(tabId).listing;
-    const entry = listing?.entries[index];
-    if (!listing || !entry) return;
-    if (entry.kind === "file") await this.download(tabId, [index]);
-    else await this.go(tabId, { to: "entry", listing: listing.listing, index });
+  async activate(tabId: string, listing: number, index: number): Promise<void> {
+    const shown = this.of(tabId).listing;
+    // the kind is only known for the listing shown; an older id goes to Rust, which refuses it
+    if (shown?.listing === listing) {
+      const entry = shown.entries[index];
+      if (!entry) return;
+      if (entry.kind === "file") return this.download(tabId, { listing, indices: [index] });
+    }
+    await this.go(tabId, { to: "entry", listing, index });
   }
 
   /** The entries as shown: folders first, then by the sort key; `index` is the listing's. */
@@ -126,6 +149,15 @@ export class FilesStore implements SessionListener {
   sortBy(tabId: string, key: SortKey): void {
     const view = this.#tabs.get(tabId)?.view;
     if (view) view.sort = { key, down: view.sort.key === key && !view.sort.down };
+  }
+
+  /** The selected entries in the order of the rows, with their listing; `null` for none. */
+  selection(tabId: string): EntryChoice | null {
+    const { listing, selected } = this.of(tabId);
+    const indices = this.rows(tabId)
+      .map((r) => r.index)
+      .filter((i) => selected.has(i));
+    return listing && indices.length > 0 ? { listing: listing.listing, indices } : null;
   }
 
   /** Like the tree: a click selects one, Ctrl or Cmd toggles, Shift selects a range of rows. */
@@ -180,26 +212,28 @@ export class FilesStore implements SessionListener {
     await this.#list(tabId, (sid) => this.#api.sftpNewFolder(sid, listing, name), true);
   }
 
-  /** `index` belongs to the listing shown now: close an editor when the listing changes. */
-  async rename(tabId: string, index: number, name: string): Promise<void> {
-    const listing = this.of(tabId).listing;
-    const entry = listing?.entries[index];
-    // an unchanged name could be answered with `name_exists`
-    if (!listing || !entry || entry.name === name) return;
-    await this.#list(tabId, (sid) => this.#api.sftpRename(sid, listing.listing, index, name), true);
+  /** `listing` is the id `index` was read from. */
+  async rename(tabId: string, listing: number, index: number, name: string): Promise<void> {
+    const shown = this.of(tabId).listing;
+    if (shown?.listing === listing) {
+      const entry = shown.entries[index];
+      // an unchanged name could be answered with `name_exists`
+      if (!entry || entry.name === name) return;
+    }
+    await this.#list(tabId, (sid) => this.#api.sftpRename(sid, listing, index, name), true);
   }
 
-  /** Deletes the selection; the caller has asked the user. */
-  async remove(tabId: string): Promise<void> {
-    await this.#onEntries(tabId, undefined, (sid, listing, indices) =>
-      this.#api.sftpDelete(sid, listing, indices),
+  /** Deletes entries of `listing`; the caller has asked the user about exactly these. */
+  async remove(tabId: string, listing: number, indices: number[]): Promise<void> {
+    await this.#onEntries(tabId, { listing, indices }, (sid, chosen) =>
+      this.#api.sftpDelete(sid, chosen.listing, chosen.indices),
     );
   }
 
-  /** Downloads these entries, or the selection. */
-  async download(tabId: string, indices?: number[]): Promise<void> {
-    await this.#onEntries(tabId, indices, (sid, listing, chosen) =>
-      this.#api.sftpDownload(sid, listing, chosen),
+  /** Downloads the chosen entries, or else the selection. */
+  async download(tabId: string, chosen?: EntryChoice): Promise<void> {
+    await this.#onEntries(tabId, chosen ?? this.selection(tabId), (sid, choice) =>
+      this.#api.sftpDownload(sid, choice.listing, choice.indices),
     );
   }
 
@@ -275,7 +309,7 @@ export class FilesStore implements SessionListener {
     } else {
       // Rust dropped the listing; its jobs and the folder stay for the next connection
       tab.latest++;
-      tab.stale = false;
+      tab.owed = tab.newer = false;
       tab.view.busy = false;
       this.#clearSelection(tab);
     }
@@ -313,21 +347,20 @@ export class FilesStore implements SessionListener {
     await this.#request(tabId, tab, () => call(sid), changes ? "change" : "open");
   }
 
+  /** The shown folder may have changed: it is read again. */
+  #refresh(tabId: string, tab: Tab): void {
+    tab.owed = tab.newer = true;
+    this.#readOwed(tabId, tab);
+  }
+
   /**
    * Reads the shown folder again, keeping any message. While a request runs it waits for that one:
    * a refresh would overtake it, and Rust would drop the navigation the user asked for.
    */
-  #refresh(tabId: string, tab: Tab): void {
+  #readOwed(tabId: string, tab: Tab): void {
     const sid = this.#sessionIdOf(tabId);
-    if (!sid || !tab.view.open || !tab.connected) return;
-    if (tab.view.busy) tab.stale = true;
-    else
-      void this.#request(
-        tabId,
-        tab,
-        () => this.#api.sftpNavigate(sid, { to: "refresh" }),
-        "refresh",
-      );
+    if (!sid || !tab.view.open || !tab.connected || tab.view.busy) return;
+    void this.#request(tabId, tab, () => this.#api.sftpNavigate(sid, { to: "refresh" }), "refresh");
   }
 
   /** One listing request: only the reply of the latest one counts. */
@@ -339,32 +372,36 @@ export class FilesStore implements SessionListener {
   ): Promise<void> {
     const request = ++tab.latest;
     const quiet = kind === "refresh";
-    // whatever this one reads is newer than what a waiting refresh was for
-    tab.stale = false;
+    // what is owed already will be in this listing; it stays owed until one is applied
+    tab.newer = false;
     tab.view.busy = true;
     if (!quiet) tab.view.error = null;
-    let again = false;
     try {
       const listing = await call();
       if (this.#tabs.get(tabId) !== tab || request !== tab.latest) return;
-      tab.view.listing = listing;
-      this.#clearSelection(tab);
+      this.#show(tab, listing);
+      tab.owed = tab.newer;
     } catch (e) {
       if (this.#tabs.get(tabId) !== tab || request !== tab.latest) return;
       const { code, message } = toApiError(e);
-      if (code === "listing_stale" && !quiet) again = true;
-      else if (code !== "cancelled" && !(quiet && SESSION_OVER.has(code))) {
+      const staleId = code === "listing_stale" && !quiet;
+      if (!staleId && code !== "cancelled" && !(quiet && SESSION_OVER.has(code))) {
         // a refresh never replaces the message of what led to it
         tab.view.error = quiet ? (tab.view.error ?? message) : message;
-        // the change may have been made although reading the folder failed
-        again = kind === "change";
       }
+      // a refresh that failed is not repeated for what it was sent for
+      if (quiet) tab.owed = tab.newer;
+      // the change may have been made although reading the folder failed
+      else if (staleId || (kind === "change" && code !== "cancelled")) tab.owed = true;
     }
     tab.view.busy = false;
-    if (again || tab.stale) {
-      tab.stale = false;
-      this.#refresh(tabId, tab);
-    }
+    if (tab.owed) this.#readOwed(tabId, tab);
+  }
+
+  #show(tab: Tab, listing: RemoteListing): void {
+    const before = tab.view.listing;
+    tab.view.listing = listing;
+    if (!before || !sameRows(before, listing)) this.#clearSelection(tab);
   }
 
   /** A command about jobs: it answers no listing. */
@@ -383,20 +420,14 @@ export class FilesStore implements SessionListener {
     }
   }
 
-  /** Runs a job command on `indices`, or on the selection in the order of the rows. */
+  /** Runs a job command on chosen entries; nothing is sent for none. */
   async #onEntries(
     tabId: string,
-    indices: number[] | undefined,
-    call: (sid: string, listing: number, indices: number[]) => Promise<unknown>,
+    chosen: EntryChoice | null,
+    call: (sid: string, chosen: EntryChoice) => Promise<unknown>,
   ): Promise<void> {
-    const { listing, selected } = this.of(tabId);
-    const chosen =
-      indices ??
-      this.rows(tabId)
-        .map((r) => r.index)
-        .filter((i) => selected.has(i));
-    if (!listing || chosen.length === 0) return;
-    await this.#act(tabId, (sid) => call(sid, listing.listing, chosen));
+    if (!chosen || chosen.indices.length === 0) return;
+    await this.#act(tabId, (sid) => call(sid, chosen));
   }
 
   #only(tab: Tab, index: number): void {
