@@ -1,0 +1,242 @@
+import { flushSync, mount, tick, unmount } from "svelte";
+import { afterEach, describe, expect, test } from "vitest";
+import { FilesStore } from "../files.svelte";
+import { mockApi, remoteEntry, remoteListing, transferJob } from "../testing";
+import type { TransferJob } from "../types";
+import FilePanel from "./FilePanel.svelte";
+import OverwriteDialog from "./OverwriteDialog.svelte";
+
+let mounted: ReturnType<typeof mount>[] = [];
+
+afterEach(() => {
+  for (const component of mounted) unmount(component);
+  mounted = [];
+  document.body.innerHTML = "";
+});
+
+const settle = async () => {
+  await new Promise((r) => setTimeout(r, 0));
+  flushSync();
+  await tick();
+};
+
+/** The dialog beside the file panel of the connected tab `t`; a tab `u` has no panel. */
+async function setup() {
+  const mock = mockApi([], {
+    sftpOpen: async () => remoteListing([remoteEntry("a.txt")]),
+    sftpNavigate: async () => remoteListing([remoteEntry("a.txt")]),
+  });
+  const files = new FilesStore(mock.api, (tabId) => `sid-${tabId}`);
+  files.state("t", "connected");
+  files.state("u", "connected");
+  files.toggle("t");
+  mounted.push(mount(FilePanel, { target: document.body, props: { tabId: "t", files } }));
+  mounted.push(
+    mount(OverwriteDialog, {
+      target: document.body,
+      props: { files, titleOf: (tabId: string) => `server-${tabId}` },
+    }),
+  );
+  await settle();
+  const job = async (id: number, partial: Partial<TransferJob> = {}, tabId = "t") => {
+    files.job(tabId, transferJob(id, partial));
+    await settle();
+  };
+  return { ...mock, files, job };
+}
+
+const ask = (id: number, name = "report.pdf", linkTarget = false) =>
+  ({
+    label: "Upload 3 items",
+    state: "running",
+    question: { id, name, linkTarget },
+  }) satisfies Partial<TransferJob>;
+
+const dialog = () => document.querySelector<HTMLElement>('[role="alertdialog"]');
+const text = () => dialog()!.textContent!.replace(/\s+/g, " ").trim();
+const heading = () => dialog()!.querySelector("h2")!.textContent?.trim();
+const buttons = () => [...dialog()!.querySelectorAll<HTMLButtonElement>("button")];
+const button = (label: string) => buttons().find((b) => b.textContent?.trim() === label)!;
+const grid = () => document.querySelector<HTMLElement>('[role="grid"]')!;
+/** Stands for the terminal: it is outside the file panel. */
+function terminal() {
+  const element = document.body.appendChild(document.createElement("textarea"));
+  element.focus();
+  return element;
+}
+
+async function click(el: Element, init: MouseEventInit = {}) {
+  el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...init }));
+  await settle();
+}
+
+function press(init: KeyboardEventInit, target: Element = document.activeElement!) {
+  const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+  target.dispatchEvent(event);
+  flushSync();
+  return event;
+}
+
+describe("OverwriteDialog", () => {
+  test("is not there without a question", async () => {
+    const s = await setup();
+    await s.job(1, { state: "running" });
+    expect(dialog()).toBeNull();
+  });
+
+  test("names the file, the server and the transfer in a modal dialog", async () => {
+    const s = await setup();
+    await s.job(1, ask(7, "<b>report</b>.pdf"));
+    expect(dialog()!.getAttribute("aria-modal")).toBe("true");
+    expect(heading()).toBe("“<b>report</b>.pdf” already exists.");
+    // server text is shown as it is, never as markup
+    expect(dialog()!.querySelector("b")).toBeNull();
+    expect(text()).toContain("server-t · Upload 3 items");
+    expect(buttons().map((b) => b.textContent?.trim())).toEqual([
+      "Replace",
+      "Skip",
+      "Replace all",
+      "Skip all",
+      "Cancel transfer",
+    ]);
+    // it is not part of the panel
+    expect(dialog()!.closest("[data-files-panel]")).toBeNull();
+  });
+
+  test("warns when a link target is replaced", async () => {
+    const s = await setup();
+    await s.job(1, ask(1, "report.pdf", true));
+    expect(heading()).toBe("“report.pdf” is a link. The file it points to will be replaced.");
+  });
+
+  test("sends each answer and goes when the question is gone", async () => {
+    const s = await setup();
+    const answers = ["replace", "skip", "replaceAll", "skipAll", "cancel"];
+    for (const [at] of answers.entries()) {
+      await s.job(1, ask(10 + at));
+      await click(buttons()[at]!);
+    }
+    expect(s.calls.sftpAnswer).toEqual(answers.map((a, at) => ["sid-t", 1, 10 + at, a]));
+
+    // the second click of a double click must not answer the next question
+    await click(button("Replace"), { detail: 2 });
+    expect(s.calls.sftpAnswer).toHaveLength(5);
+
+    await s.job(1, { state: "running" });
+    expect(dialog()).toBeNull();
+  });
+
+  test("asks one question at a time, the one that has waited longest", async () => {
+    const s = await setup();
+    await s.job(1, ask(1, "first.txt"), "u");
+    await s.job(1, ask(1, "second.txt"), "t");
+    expect(document.querySelectorAll('[role="alertdialog"]')).toHaveLength(1);
+    expect(heading()).toBe("“first.txt” already exists.");
+    expect(text()).toContain("server-u");
+
+    await click(button("Skip"));
+    await s.job(1, { state: "running" }, "u");
+    expect(heading()).toBe("“second.txt” already exists.");
+    await click(button("Replace"));
+    expect(s.calls.sftpAnswer).toEqual([
+      ["sid-u", 1, 1, "skip"],
+      ["sid-t", 1, 1, "replace"],
+    ]);
+  });
+
+  test("goes with a connection that ends or a tab that closes", async () => {
+    const s = await setup();
+    await s.job(1, ask(1));
+    s.files.state("t", "disconnected");
+    await settle();
+    expect(dialog()).toBeNull();
+
+    await s.job(1, ask(1), "u");
+    s.files.closed("u");
+    await settle();
+    expect(dialog()).toBeNull();
+  });
+});
+
+describe("OverwriteDialog and the keyboard", () => {
+  test("takes the focus from the terminal without putting it on an answer", async () => {
+    const s = await setup();
+    const shell = terminal();
+    await s.job(1, ask(1));
+    // an Enter or a space meant for the shell lands on nothing that answers
+    expect(document.activeElement).toBe(dialog());
+
+    // a Tab typed for completion reaches the harmless answer first
+    expect(press({ key: "Tab" }).defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(button("Skip"));
+
+    await s.job(1, { state: "running" });
+    expect(document.activeElement).toBe(shell);
+  });
+
+  test("puts the focus on Skip when it comes from the file panel, and gives it back", async () => {
+    const s = await setup();
+    grid().focus();
+    await s.job(1, ask(1));
+    expect(document.activeElement).toBe(button("Skip"));
+    await s.job(1, { state: "running" });
+    expect(document.activeElement).toBe(grid());
+    await s.job(1, ask(2));
+    expect(document.activeElement).toBe(button("Skip"));
+  });
+
+  test("starts on no answer for a question of another tab or while a field is typed in", async () => {
+    const s = await setup();
+    grid().focus();
+    await s.job(1, ask(1), "u");
+    expect(document.activeElement).toBe(dialog());
+    await s.job(1, { state: "running" }, "u");
+
+    document.querySelector<HTMLButtonElement>('[aria-label="Type a path"]')!.click();
+    await settle();
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Folder path");
+    await s.job(1, ask(2));
+    expect(document.activeElement).toBe(dialog());
+  });
+
+  test("moves the focus to Skip for the question that follows at once", async () => {
+    const s = await setup();
+    terminal();
+    await s.job(1, ask(1));
+    button("Replace").focus();
+    await s.job(1, ask(2));
+    expect(document.activeElement).toBe(button("Skip"));
+  });
+
+  test("keeps Tab inside the dialog", async () => {
+    const s = await setup();
+    terminal();
+    await s.job(1, ask(1));
+    press({ key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(button("Cancel transfer"));
+    press({ key: "Tab" });
+    expect(document.activeElement).toBe(button("Replace"));
+    press({ key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(button("Cancel transfer"));
+  });
+
+  test("ignores Escape and a held Enter", async () => {
+    const s = await setup();
+    grid().focus();
+    await s.job(1, ask(1));
+    expect(press({ key: "Escape" }).defaultPrevented).toBe(true);
+    await settle();
+    expect(s.calls.sftpAnswer).toEqual([]);
+    expect(dialog()).not.toBeNull();
+    expect(press({ key: "Enter", repeat: true }).defaultPrevented).toBe(true);
+    expect(press({ key: "Enter" }).defaultPrevented).toBe(false);
+  });
+
+  test("a click beside it moves the focus nowhere", async () => {
+    const s = await setup();
+    await s.job(1, ask(1));
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    dialog()!.parentElement!.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+  });
+});

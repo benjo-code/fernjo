@@ -8,7 +8,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versio
 
 ### Added
 
-- File panel for SSH tabs (milestone 16): the "Files" button (Ctrl+Shift+E, Cmd+E on macOS) shows the server's files next to the terminal, using the tab's login. Browse, upload files and folders (button or drag and drop), download, rename, delete and create folders, with progress and cancel. Nothing is overwritten without asking. The server needs to offer SFTP.
+- File panel for SSH tabs (milestone 16): the "Files" button (Ctrl+Shift+E, Cmd+E on macOS) shows the server's files next to the terminal, using the tab's login. Browse, upload files and folders (button or drag and drop), download, rename, delete and create folders, with progress and cancel. Nothing is overwritten without asking; the question opens in the middle of the window. The server needs to offer SFTP.
 - Export for mRemoteNG (milestone 15): "Import, export & backup" can write all connections, or one folder, as a `confCons.xml` for mRemoteNG 1.76. Passwords are left out unless you tick "Include passwords" and set a master password of at least 12 characters; private keys are never exported. A report lists what could not be carried over. mRemoteNG cannot use every character in a master password: letters such as ä, é and ß work, € and most non-Latin characters are refused.
 
 ### Changed

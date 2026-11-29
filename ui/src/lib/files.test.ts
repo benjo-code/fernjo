@@ -686,6 +686,33 @@ describe("FilesStore", () => {
     expect(s.files.attention("t")).toBeNull();
   });
 
+  test("the next question is the one that has waited longest, on a connected tab", () => {
+    const s = setup();
+    s.files.state("t", "connected");
+    s.files.state("u", "connected");
+    expect(s.files.nextQuestion()).toBeNull();
+    const ask = (id: number, name: string) => ({ id, name, linkTarget: false });
+    s.files.job("u", transferJob(1, { state: "running", question: ask(1, "u1") }));
+    s.files.job("t", transferJob(3, { state: "running", question: ask(1, "t1") }));
+    expect(s.files.nextQuestion()).toEqual({
+      tabId: "u",
+      job: 1,
+      label: "Upload 1",
+      question: ask(1, "u1"),
+    });
+    // a repeated event for the same question does not move it to the back
+    s.files.job("u", transferJob(1, { state: "running", question: ask(1, "u1") }));
+    expect(s.files.nextQuestion()!.tabId).toBe("u");
+    // the next question of that tab does
+    s.files.job("u", transferJob(1, { state: "running", question: ask(2, "u2") }));
+    expect(s.files.nextQuestion()!.tabId).toBe("t");
+
+    s.files.state("t", "disconnected");
+    expect(s.files.nextQuestion()!.question.name).toBe("u2");
+    s.files.closed("u");
+    expect(s.files.nextQuestion()).toBeNull();
+  });
+
   test("one transfer dialog per tab at a time, free again however it ends", async () => {
     let reply = deferred<number | null>();
     const s = await opened({

@@ -49,6 +49,15 @@ export interface EntryChoice {
   indices: number[];
 }
 
+/** An overwrite question that waits for the user, with what answering it takes. */
+export interface PendingQuestion {
+  tabId: string;
+  job: number;
+  /** What the job does ("Upload 3 items"). */
+  label: string;
+  question: NonNullable<TransferJob["question"]>;
+}
+
 /** The tab whose file panel is at this element (a drop position), or `null`. */
 export function dropTarget(at: Element | null): string | null {
   return at?.closest("[data-files-panel]")?.getAttribute("data-files-panel") ?? null;
@@ -110,6 +119,8 @@ class Tab {
   newer = false;
   /** A native dialog of a download or an upload is asked for and not answered yet. */
   picking = false;
+  /** When its open question arrived: the lowest number is asked first. */
+  asked = 0;
   /** Where a Shift range starts. */
   anchor: number | null = null;
   /** Jobs taken off the list; ids are never used twice. */
@@ -120,6 +131,8 @@ export class FilesStore implements SessionListener {
   #api: Api;
   #sessionIdOf: (tabId: string) => string | null;
   #tabs = new SvelteMap<string, Tab>();
+  /** Questions seen so far, over all tabs. */
+  #questions = 0;
   /** The sorted rows of a listing: with 10 000 entries, sorting per key press would drag. */
   #sorted = new WeakMap<RemoteListing, { sort: TabFiles["sort"]; rows: FileRow[] }>();
 
@@ -343,6 +356,24 @@ export class FilesStore implements SessionListener {
     return this.unfinished(tabId) ? "busy" : null;
   }
 
+  /**
+   * The question to put to the user now: the one that has waited longest, so that a later one does
+   * not take its place under the pointer. Only connected tabs: another's cannot be answered.
+   */
+  nextQuestion(): PendingQuestion | null {
+    let next: PendingQuestion | null = null;
+    let asked = Infinity;
+    for (const [tabId, tab] of this.#tabs) {
+      if (!tab.view.connected) continue;
+      // one job of a tab runs at a time, so there is at most one
+      const job = tab.view.jobs.find((j) => j.question !== null);
+      if (!job?.question || tab.asked >= asked) continue;
+      asked = tab.asked;
+      next = { tabId, job: job.id, label: job.label, question: job.question };
+    }
+    return next;
+  }
+
   // --- session events --------------------------------------------------------------------------
 
   job(tabId: string, job: TransferJob): void {
@@ -355,6 +386,7 @@ export class FilesStore implements SessionListener {
     const jobs = [...tab.view.jobs];
     const at = jobs.findIndex((j) => j.id === job.id);
     const before = jobs[at];
+    if (job.question && job.question.id !== before?.question?.id) tab.asked = ++this.#questions;
     if (before) jobs[at] = job;
     else {
       jobs.push(job);
