@@ -221,8 +221,9 @@ impl State {
             cut = true;
             if job.state == JobState::Waiting {
                 changed.push(job.finish(JobState::Failed, Some(SftpError::SessionEnded)));
-            } else if !job.cancel.is_cancelled() {
-                // one the user cancelled stays cancelled
+            } else if job.lost || !job.cancel.is_cancelled() {
+                // One the user cancelled stays cancelled. One cancelled only because its
+                // channel was gone is cut off by this end.
                 job.cut_off = true;
                 job.cancel.cancel();
                 job.question = None;

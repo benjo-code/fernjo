@@ -1018,6 +1018,25 @@ async fn a_job_lost_to_an_ending_session_makes_the_end_unclean() {
     assert!(!files.session_ended(), "and only that connection");
 }
 
+/// The channel closes first and is noticed first, but the session ends before the engine has
+/// returned: the end of the session is why the job failed.
+#[tokio::test]
+async fn a_session_that_ends_after_the_channel_was_lost_gives_the_job_its_reason() {
+    let mut r = rig(tree()).await;
+    let (_target, id, _question) = asking(&mut r).await;
+    let files = r.files();
+    let returning = files.hold_returning().await;
+    r.control.cut();
+    // the question goes when the lost channel is noticed
+    r.events
+        .wait(|job| job["id"] == id && job["question"].is_null())
+        .await;
+    assert!(files.session_ended(), "something was cut off");
+    drop(returning);
+    assert_eq!(r.events.job(id, "failed").await["error"], ENDED);
+    assert!(!files.has_unfinished());
+}
+
 #[tokio::test]
 async fn closing_a_tab_ends_a_read_while_a_transfer_cleans_up() {
     // neither the upload's clean-up nor the read is ever answered

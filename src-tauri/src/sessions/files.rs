@@ -230,6 +230,12 @@ impl Files {
         self.state().session
     }
 
+    /// While held, a job whose engine returned is not recorded yet.
+    #[cfg(test)]
+    pub(crate) async fn hold_returning(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        Arc::clone(&self.returning).lock_owned().await
+    }
+
     /// Holds the place of whoever opens the channel.
     #[cfg(test)]
     pub(crate) async fn hold_opening(&self) -> tokio::sync::MutexGuard<'_, ()> {
