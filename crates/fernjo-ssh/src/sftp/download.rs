@@ -255,6 +255,21 @@ impl<'a, H: JobHooks> Job<'a, H> {
         Err(Stop::Item("No free name was found for it.".to_owned()))
     }
 
+    /// Gives `name` the next free number in `folder`, as a new place.
+    async fn numbered_place(
+        &mut self,
+        claim: u32,
+        folder: &Path,
+        name: &mut Name,
+    ) -> Result<Option<Place>, Stop> {
+        name.given = self.free_name(claim, folder, &name.local).await?;
+        let path = child(folder, &name.given).ok_or(Blocked::NotAFolder)?;
+        Ok(Some(Place {
+            path,
+            approval: Approval::New,
+        }))
+    }
+
     /// Where `name` goes in `folder`, asking about a file that is there; `None` when the user
     /// wants that file kept.
     async fn place(
@@ -265,6 +280,11 @@ impl<'a, H: JobHooks> Job<'a, H> {
         kind: Kind,
     ) -> Result<Option<Place>, Stop> {
         let (path, found, alias) = self.examine(folder, &name.given).await?;
+        // A numbered name is the job's own idea, not one the server sent: it only ever takes a
+        // free one.
+        if name.given != name.local && found != Found::Nothing {
+            return self.numbered_place(claim, folder, name).await;
+        }
         let approval = match found {
             Found::Nothing => Approval::New,
             Found::Link => return Err(Blocked::Link.into()),
@@ -281,12 +301,7 @@ impl<'a, H: JobHooks> Job<'a, H> {
                 } else {
                     Renamed::Alias
                 });
-                name.given = self.free_name(claim, folder, &name.local).await?;
-                let path = child(folder, &name.given).ok_or(Blocked::NotAFolder)?;
-                return Ok(Some(Place {
-                    path,
-                    approval: Approval::New,
-                }));
+                return self.numbered_place(claim, folder, name).await;
             }
             Found::File(identity) if kind == Kind::File => {
                 let question = OverwriteQuestion {

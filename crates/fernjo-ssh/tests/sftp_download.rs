@@ -932,6 +932,92 @@ async fn a_job_never_replaces_its_own_file() {
     assert_lines(&outcome, &[("/twice/a", "saved as \"a (2)\"")]);
 }
 
+/// The second of two colliding server names gets a number the server never sent: whatever the
+/// user has under it is not asked about, replaced or merged into.
+#[tokio::test]
+async fn a_numbered_name_only_takes_a_free_one() {
+    let fake = Fake::new()
+        .file("/one/x", b"first".to_vec())
+        .file("/two/x", b"second".to_vec())
+        .file("/one/d/a", b"first".to_vec())
+        .file("/two/d/b", b"second".to_vec());
+    let (client, _control) = start(fake, short()).await;
+    let (_outer, target) = folders();
+    fs::write(target.join("x"), b"old").unwrap();
+    fs::write(target.join("x (2)"), b"mine").unwrap();
+    fs::create_dir(target.join("d (2)")).unwrap();
+    fs::write(target.join("d (2)/keep"), b"keep").unwrap();
+    let hooks = Hooks::new().answers([Overwrite::ReplaceAll]);
+
+    let sources = ["/one/x", "/two/x", "/one/d", "/two/d"];
+    let outcome = run(&client, &sources, &target, &hooks).await;
+
+    assert_eq!(outcome.ending, Ending::Done);
+    // the one question is about the name the server did send
+    assert_eq!(hooks.questions(), [("x".to_owned(), false)]);
+    assert_eq!(
+        tree(&target),
+        expected(&[
+            ("d", None),
+            ("d/a", Some(b"first")),
+            ("d (2)", None),
+            ("d (2)/keep", Some(b"keep")),
+            ("d (3)", None),
+            ("d (3)/b", Some(b"second")),
+            ("x", Some(b"first")),
+            ("x (2)", Some(b"mine")),
+            ("x (3)", Some(b"second")),
+        ])
+    );
+    assert_lines(
+        &outcome,
+        &[
+            ("/two/x", "saved as \"x (3)\", because another item"),
+            ("/two/d", "saved as \"d (3)\", because another item"),
+        ],
+    );
+}
+
+/// Also when it appears under the numbered name while the file is on its way, and also when it is
+/// neither a file nor a folder of the kind that goes there.
+#[tokio::test]
+async fn a_numbered_name_taken_during_a_transfer_or_by_another_kind_is_passed_over() {
+    let fake = Fake::new()
+        .file("/one/x", b"first".to_vec())
+        .generated("/two/x", MIB)
+        .file("/one/y", b"first".to_vec())
+        .file("/two/y", b"second".to_vec());
+    let (client, _control) = start(fake, short()).await;
+    let (_outer, target) = folders();
+    fs::create_dir(target.join("y (2)")).unwrap();
+    let at = target.join("x (2)");
+    // more than the two small files: the large one is under way
+    let acted = std::sync::atomic::AtomicBool::new(false);
+    let hooks = Hooks::new().on_progress(move |progress| {
+        if progress.files_done == 1
+            && progress.bytes_done > 5
+            && !acted.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            fs::write(&at, b"appeared").unwrap();
+        }
+    });
+
+    let sources = ["/one/x", "/two/x", "/one/y", "/two/y"];
+    let outcome = run(&client, &sources, &target, &hooks).await;
+
+    assert_eq!(outcome.ending, Ending::Done);
+    assert_eq!(hooks.questions(), []);
+    assert_eq!(fs::read(target.join("x (2)")).unwrap(), b"appeared");
+    assert!(fs::read(target.join("x (3)")).unwrap() == generated(MIB));
+    assert!(target.join("y (2)").is_dir());
+    assert_eq!(fs::read(target.join("y (3)")).unwrap(), b"second");
+    assert!(!has_part(&target));
+    assert_lines(
+        &outcome,
+        &[("/two/x", "saved as \"x (3)\""), ("/two/y", "saved as \"y (3)\"")],
+    );
+}
+
 /// Two names that the file system, but not the names, show to be one file. A hard link made
 /// during the job stands in for that.
 #[cfg(unix)]
@@ -1315,6 +1401,63 @@ async fn a_short_name_never_replaces_or_merges() {
             ("/s/REPORT~1.TXT", "stands for another"),
             ("/s/HOLIDA~1", "stands for another"),
         ],
+    );
+}
+
+/// A junction at `at` that leads to the folder `to`; unlike a symbolic link it needs no
+/// privilege.
+#[cfg(windows)]
+fn junction(at: &Path, to: &Path) {
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .args([at, to])
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+}
+
+/// A junction in the target folder is a link: nothing is written through it or in its place,
+/// whether a folder or a file goes to its name, and also further down.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_junction_in_the_target_is_never_written_through() {
+    let (outer, target) = folders();
+    let outside = outer.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("keep"), b"keep").unwrap();
+    fs::create_dir(target.join("e")).unwrap();
+    for at in ["d", "f", "e/sub"] {
+        junction(&target.join(at.replace('/', "\\")), &outside);
+    }
+    let fake = Fake::new()
+        .file("/s/d/keep", b"server".to_vec())
+        .file("/s/f", b"server".to_vec())
+        .file("/s/e/sub/keep", b"server".to_vec());
+    let (client, _control) = start(fake, short()).await;
+    let hooks = Hooks::new().answers([Overwrite::ReplaceAll]);
+
+    let sources = ["/s/d", "/s/f", "/s/e"];
+    let outcome = run(&client, &sources, &target, &hooks).await;
+
+    assert_eq!(outcome.ending, Ending::Done);
+    assert_eq!(hooks.questions(), []);
+    assert_lines(
+        &outcome,
+        &[
+            ("/s/d", "link is in the way"),
+            ("/s/f", "link is in the way"),
+            ("/s/e/sub", "link is in the way"),
+        ],
+    );
+    assert_eq!(
+        tree(&outside),
+        expected(&[("keep", Some(b"keep"))]),
+        "something was written through a junction"
+    );
+    // the junctions are still there, and no temporary file is
+    assert_eq!(
+        tree(&target),
+        expected(&[("d", None), ("e", None), ("e/sub", None), ("f", None)])
     );
 }
 
