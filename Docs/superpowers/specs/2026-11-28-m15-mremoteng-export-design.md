@@ -89,7 +89,7 @@ Remaining effect, accepted **(owner)**: where mRemoteNG cannot express "unset" (
 
 ### Chosen folder
 
-The folder becomes the only child of the root. Settings it inherits from above are treated as set on the folder itself (username, domain, port, resolution, colour depth, credential; keepalive and clipboard for the report). Nothing else from outside the folder is exported. An id that is not a folder is refused.
+The folder becomes the only child of the root. Settings it inherits from above are treated as set on the folder itself (username, domain, port, resolution, colour depth, credential; keepalive and clipboard for the report). Since M17: an inherited credential only when a connection in the folder is in effect using it (**call**). Nothing else from outside the folder is exported. An id that is not a folder is refused.
 
 ### Attributes
 

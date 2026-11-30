@@ -246,7 +246,8 @@ pub fn plan(
 /// The top nodes of the export.
 struct Scope<'a> {
     nodes: &'a [Node],
-    /// For a chosen folder (the only node then): its own settings and everything it inherits.
+    /// For a chosen folder (the only node then): its own settings and everything it inherits, an
+    /// inherited credential only when a connection below is in effect using it.
     chosen: Option<Settings>,
 }
 
@@ -278,11 +279,17 @@ fn scope(tree: &Tree, folder: Option<NodeId>) -> Result<Scope<'_>, ExportError> 
             Source::Local | Source::Folder { .. } => field.effective,
         }
     }
+    // A credential from above is a secret of a folder that is not exported: it goes along only
+    // when something exported connects with it.
+    let credential = match r.credential.source {
+        Source::Folder { .. } if !inherits_the_credential(node) => None,
+        _ => set(r.credential),
+    };
     let settings = Settings {
         username: set(r.username),
         port: set(r.port),
         keepalive_secs: set(r.keepalive_secs),
-        credential: set(r.credential),
+        credential,
         domain: set(r.domain),
         rdp_resolution: set(r.rdp_resolution),
         rdp_color_depth: set(r.rdp_color_depth),
@@ -292,6 +299,23 @@ fn scope(tree: &Tree, folder: Option<NodeId>) -> Result<Scope<'_>, ExportError> 
         nodes: std::slice::from_ref(node),
         chosen: Some(settings),
     })
+}
+
+/// Whether a connection below `folder` takes the credential in effect on it: neither the
+/// connection nor a folder between them sets one of its own.
+fn inherits_the_credential(folder: &Node) -> bool {
+    let mut stack = vec![folder];
+    while let Some(node) = stack.pop() {
+        match &node.kind {
+            NodeKind::Folder { children } => stack.extend(
+                children
+                    .iter()
+                    .filter(|child| child.settings.credential.is_none()),
+            ),
+            NodeKind::Connection { .. } => return true,
+        }
+    }
+    false
 }
 
 fn default_port(protocol: Protocol) -> u16 {

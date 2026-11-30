@@ -552,6 +552,59 @@ fn an_unnamed_fixed_resolution_is_written_as_fit_and_reported_on_its_setter() {
     );
 }
 
+/// A folder that is handed to someone must not carry a password from above that nothing in it
+/// connects with.
+#[test]
+fn a_chosen_folder_gets_no_inherited_credential_that_nothing_in_it_uses() {
+    let (admin, own) = (id(), id());
+    let overridden = vec![
+        ssh("c", cred(own)),
+        folder("sub", cred(own), vec![ssh("d", none())]),
+        folder("empty sub", none(), vec![]),
+    ];
+    for children in [overridden, vec![]] {
+        let used = children.len();
+        let chosen = folder("customer", none(), children);
+        let chosen_id = chosen.id;
+        let tree = Tree::from_children(vec![folder("admins", cred(admin), vec![chosen])]);
+
+        let referenced = referenced_credentials(&tree, Some(chosen_id)).unwrap();
+        assert!(!referenced.contains(&admin), "{used}: {referenced:?}");
+        let creds = vault([
+            (admin, password_entry(Some("admin"), Some("CORP"), SENTINEL)),
+            (own, password_entry(None, None, "own-pw")),
+        ]);
+        let p = plan(&tree, Some(chosen_id), Some(&creds)).unwrap();
+        let top = &p.nodes[0];
+        assert_eq!(password(top), None, "{used}");
+        assert_eq!(
+            (top.username.as_str(), top.domain.as_str()),
+            ("", ""),
+            "{used}"
+        );
+        assert!(
+            !format!("{:?}", p.report).contains("admin"),
+            "{used}: {:?}",
+            p.report
+        );
+    }
+
+    // one connection below that inherits it, however deep: it is in effect, so it is written
+    let deep = folder(
+        "a",
+        none(),
+        vec![folder("b", none(), vec![ssh("c", none())])],
+    );
+    let chosen = folder("customer", none(), vec![ssh("own", cred(own)), deep]);
+    let chosen_id = chosen.id;
+    let tree = Tree::from_children(vec![folder("admins", cred(admin), vec![chosen])]);
+    assert!(
+        referenced_credentials(&tree, Some(chosen_id))
+            .unwrap()
+            .contains(&admin)
+    );
+}
+
 #[test]
 fn a_chosen_folder_gets_what_it_inherited_from_above() {
     let (outer, inner, elsewhere) = (id(), id(), id());
