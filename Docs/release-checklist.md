@@ -1243,6 +1243,82 @@ After the update, before the clean up, with the network on again and the server 
 
 This was the rehearsal described above. The released binary, the real signing key and GitHub in an update stay unverified until the v0.5.0 release acceptance.
 
+## v0.5.0 readiness
+
+Date 2026-11-30. Branch `feature/m17-security-gate-v0.5.0`, pull request #80 to `dev`. Evidence taken at `f061bfe`. Product code is unchanged since `c493a1f`; the candidate of the update run, `c08d413`, differs from `f061bfe` only in documents and in the test file of row 153. Only documents change after `f061bfe`. This section prepares the release and does not perform it.
+
+### Reusable checklist
+
+- **Step 1, version and metadata:** not bumped here. `bash tools/check-release-version.sh v0.5.0` exits 1 and names `Cargo.toml`, `package.json`, `compose.yaml` and `fernjo-hub.container`, which all say `0.4.0` (expected before the release branch); `Cargo.lock` holds `0.4.0` for the nine fernjo packages. `cargo metadata --locked` and `pnpm install --frozen-lockfile` succeed, `LICENSE-MIT` and `LICENSE-APACHE` exist, and the generated `THIRD-PARTY-NOTICES.md` (551,689 bytes, naming `russh-sftp`) is in the `.deb` and both macOS tarballs of dry run 46495846208 (the setup and the dmg files were not unpacked).
+- **Step 2, documentation:** `README.md` (features, "Files", privacy; the shortcut table against `ui/src/lib/shortcuts.ts`) and `SECURITY.md` (two new entries under "What matters most", the limits of the file panel and of the export) were brought in line; `[Unreleased]` was rewritten and names milestones 14.1, 15, 16 and 17; `CLAUDE.md` records the lasting facts; the issue templates are unchanged since v0.4.0; the roadmap check is valid.
+- **Step 3, build and test evidence:** the table below.
+- **Step 4, security review:** "v0.5.0 security review" above (five independent reviewers and `/security-review`, rows 109 to 153). 0 open code-scanning alerts on the pull request; 1 open Dependabot alert (`glib`, accepted since M0); gitleaks over the history clean.
+- **Step 8, no build paths:** "Check the binary for build paths" and the installer smoke tests passed in all four app builds of dry run 46495846208.
+- **Final review of the branch** (a fresh reviewer over `a0fa0d3..c493a1f`): nothing Critical; three Important points, all in the steps of the update run and in the plan, fixed; so were its smaller points on the backup of the owner's data, the version check, a name in `Docs/DECISIONS.md` and the evidence of row 110. Not changed: the module comment of `drag_origin.rs` gives a reason for Windows that nobody checked; `import_commands.rs` still answers "the chosen file is not a local file", not a sentence; the file panel counts the report lines about a file replaced through a link and about special bits as problems ("Done, 1 problem").
+
+### Commands (at `f061bfe`)
+
+| Command | Where | Result |
+|---|---|---|
+| `cargo build --workspace` | Windows dev machine, native | exit 0 |
+| `cargo test --workspace` with the SSH test container | Windows dev machine, native | exit 0: 1741 passed, 0 failed, 3 ignored |
+| `cargo fmt --all --check` | Windows dev machine | exit 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Windows dev machine | exit 0 |
+| `cargo clippy -p fernjo-app --lib --bins -- -D warnings` | Windows dev machine | exit 0 |
+| `cargo deny check` (cargo-deny 0.22.0) | Windows dev machine | `advisories ok, bans ok, licenses ok, sources ok` |
+| `pnpm test` | Windows dev machine | 71 files, 1041 tests passed |
+| `pnpm lint` | Windows dev machine | 297 files, 0 errors, 0 warnings |
+| `pnpm audit --prod` | Windows dev machine | no known vulnerabilities |
+| `bash tools/check-workflows.sh` | Git Bash on the dev machine | exit 0 |
+| `bash tools/test-release-scripts.sh` | Git Bash on the dev machine | 164/164 passed (one further check skips there: `chmod 000` has no effect) |
+| `dotnet run tools/roadmap.cs -- check` | Windows dev machine | valid and up to date |
+| gitleaks 8.30.1 `detect` | container | 118 commits scanned, no leaks |
+| CI run 46495846168 and roadmap run 46495846249 | GitHub | all jobs pass: `rust` (with the SSH container) 1783 passed, 3 ignored; `rust (windows)` 1741 passed, 3 ignored; `ui` 1041 tests; `tauri-build`, `cargo-deny`, `workflows`, `roadmap` |
+| CodeQL on the pull request, run 46495846259 | GitHub | `actions`, `javascript-typescript`, `rust` pass, 0 open alerts |
+| `release.yml` dry run, 46495846208 (pull request) | GitHub | four app builds with smoke tests and both hub image builds pass; sign, verify, publish and image push skipped |
+
+### Known gaps
+
+| Gap | Disposition |
+|---|---|
+| The update of an installed, released v0.4.0 with the real feed, the real key and GitHub | Never run. The rehearsal (rebuilt versions, test key, local feed) passed on all three platforms. Part of the v0.5.0 release acceptance; a platform that fails there cannot be repaired by an update |
+| The updater of v0.5.0 itself: its install step now waits up to 2 s for file transfers (M16) | Tested (`the_install_waits_for_transfers_and_refuses_a_close_meanwhile`); the rehearsal ran the updater of v0.4.0, so this step first runs when v0.5.0 updates itself |
+| The owner checks of 2026-11-30 (update run, file panel on macOS and Linux, forged drop) | Owner reports without log lines, hashes or results per step; not independently verified |
+| A real keyboard's Refresh key (row 151) | Unverified: held back in tests and for a posted key on Windows |
+| A drop of a drag the app started (row 110) | Refused on Linux only (not re-run in the built app after `d3d40a0`). On macOS the owner's check uploaded nothing, without a protection of fernjo's own; Windows unchecked. Needs script running in the page |
+| What the fixes of rows 112, 113 and 114 leave open | Accepted by the owner 2026-11-30 (`Docs/DECISIONS.md`) |
+| Accepted findings: rows 116, 117, 123, 124, 126, 128 to 131, 133, 135 to 138, 140, 141, 143, 144, 146 to 149 and 152, and what 115 and 120 leave | Accepted by the owner 2026-11-30 |
+| The three points of the final review that were not changed (above) | Not changed; none loses data or weakens a protection |
+| Failed install on Windows; `.deb` install and read-only AppImage location (M13 check 6) | Deferred by the owner. The `.deb` and read-only cases are also in the release acceptance |
+| M15: an export opened in the owner's own mRemoteNG and a login to a real Windows host from it | Deferred by the owner; checked against mRemoteNG 1.76.20 on 2026-11-28 by Claude at the owner's request |
+| Older owner checks: M7, M8, M10, M13 check 4 on macOS and Linux, the unverified items of "v0.3.1 result", the fork pull request check of M11 row 73 | Deferred by the owner |
+| Open checks of M2 to M6 and M9 in the roadmap blocks "Open manual checks (owner)" (for M9 among them the Linux keychain item and a sync run from Linux) | Older than the milestones of this release and not asked again; still open there |
+| Tests on macOS | None: CI tests on Linux and Windows; macOS code is compiled by the release builds |
+| Performance for v0.5.0 | Not measured (none recorded for v0.4.0 either) |
+| Earlier accepted items: quit from the Dock, log out and shutdown on macOS (rest of row 105), administrators can bypass the signing environment, unsigned installers, the `glib` alert, rows accepted in earlier reviews | Accepted |
+| Dependabot pull requests #76 to #79 | Held by the owner until after v0.5.0 |
+
+### For the release run
+
+- Branch `release/v0.5.0` from `dev`: bump `Cargo.toml` (`[workspace.package] version`, then commit the refreshed `Cargo.lock`), `package.json`, `crates/fernjo-hub/deploy/compose.yaml` and `fernjo-hub.container`; turn `[Unreleased]` into `[0.5.0]` with the date, naming milestones 14.1, 15, 16 and 17; `bash tools/check-release-version.sh v0.5.0`; the release pull request runs its own dry run.
+- In the same branch, update what speaks of v0.4.0 as the latest version: `README.md` (status line, "Not part of v0.4.0" on the file panel and the export) and `SECURITY.md` ("not part of v0.4.0", twice).
+- Before publishing, have an installed released v0.4.0 ready on each platform and a copy of its data. After publishing, run the acceptance of release `0.5.0` in the roadmap: it offers the update, installs it through the window and leaves the data untouched; a `.deb` install and a read-only AppImage location offer the release page.
+- Do not use the version number of a rejected release again: its signed files are downloadable once `sign` has run. A hotfix of an older line is published with `--latest=false`. If re-running `sign` fails on its earlier artifact, dispatch the workflow on the tag.
+- Take up Dependabot pull requests #76 to #79 after the release.
+
+### Verdict
+
+| Area | Verdict |
+|---|---|
+| Security review | Go: no High; the six Mediums (rows 109 to 114) fixed and read a second time, what they leave open accepted; every Low fixed or accepted |
+| Update path | Go: the pinned key and endpoint, the webview capability and the release workflow are unchanged since v0.4.0, which signed and published with them; the rehearsal passed on Windows, macOS and Linux. The first real update is verified only after publishing |
+| Installers | Go: dry run builds, smoke tests and build path check pass on all four platforms |
+| Documentation | Go |
+| Performance | Not measured (known gap); no acceptance criterion of v0.5.0 depends on it |
+| Repository settings | Go (read back 2026-11-30): `release-signing` with a required reviewer, the tag policy `v*` and both secrets, no repository secret; immutable releases on; the `release tags` ruleset active; `rust (windows)` required on `main` and `dev` |
+| Owner checks | Run and passed on 2026-11-30: the file panel on macOS and Linux, the forged drop on macOS, the update run on all three. The others are deferred by the owner (known gaps) |
+| **Overall** | **Go** for releasing v0.5.0 with the known gaps above, on the owner's instruction. An update of the released v0.4.0 has never run |
+
 ## v0.1.0 security review
 
 Review date: 2026-11-18 (Windows 11; CI dry-run installers of run `44205574554`, PR #10). The checks of Steps 1-4 ran on `target/release/fernjo.exe` built from commit `1bc2762` (built after the last commit that touched `src-tauri`, `crates` or `ui`). The fix commits of this review (`64aa818`, `6648cff`, `5791506`) and the later import fixes (`36c3be0`, `de2a615`, `c809677`) post-date that binary; the real-app checks were not repeated on a rebuild, so they say nothing about those changes (the code fixes have their own tests). Every check below records its command, its result and the date. Real-app checks ran with a scratch `FERNJO_DATA_DIR`; the owner's real data folder was not read, printed or modified, and "Unlock automatically on this device" was never ticked.
