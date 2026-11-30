@@ -93,7 +93,8 @@ pub trait JobHooks: Send + Sync {
     fn cancel(&self) -> &Cancel;
 }
 
-/// What a job has to say about items it did not handle, or not as asked.
+/// What a job has to say about items it did not handle, or not as asked, and about files it
+/// replaced through a link.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
     /// At most [`MAX_REPORT_LINES`], each one fit to be shown.
@@ -109,6 +110,14 @@ impl Report {
         } else {
             self.more = self.more.saturating_add(1);
         }
+    }
+
+    /// Takes the lines of `later` after these ones, as far as there is room.
+    pub(super) fn append(&mut self, later: Report) {
+        for line in later.lines {
+            self.push(line);
+        }
+        self.more = self.more.saturating_add(later.more);
     }
 
     /// A line about the item at `path`.

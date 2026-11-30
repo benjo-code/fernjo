@@ -303,6 +303,31 @@ test("a_remote_desktop_keeps_every_reload_key", async () => {
   }
 });
 
+test("the_browsers_refresh_key_is_swallowed_everywhere", async () => {
+  await start();
+  const { shell, desktop } = terminalAndRemoteDesktop();
+  const keys = [{ key: "BrowserRefresh" }, { key: "BrowserRefresh", shiftKey: true }];
+  // neither the shell nor the remote machine has a use for it, so nothing else would stop it
+  for (const el of [document.body, shell, desktop]) await swallowed(el, el.nodeName, keys);
+});
+
+/** The web view's own menu offers "Reload", which would end every session. */
+test("the_web_views_own_menu_opens_only_over_a_text_field", async () => {
+  await start();
+  const menuHeldBack = async (el: Element) => {
+    const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    el.dispatchEvent(event);
+    await settle();
+    return event.defaultPrevented;
+  };
+  const buttonByLabel = document.querySelector('button[aria-label="Settings"]')!;
+  for (const el of [document.body, document.querySelector("main")!, buttonByLabel]) {
+    expect(await menuHeldBack(el), el.nodeName).toBe(true);
+  }
+  const field = document.querySelector<HTMLInputElement>('input[type="text"], input:not([type])')!;
+  expect(await menuHeldBack(field)).toBe(false);
+});
+
 const COMMAND_R: KeyboardEventInit[] = [
   { key: "r", metaKey: true },
   { key: "R", metaKey: true, shiftKey: true },
@@ -368,6 +393,8 @@ test("an_overwrite_question_pops_up_also_with_the_panel_closed_and_owns_the_keyb
   await chord();
   expect(panels()).toHaveLength(0);
 
+  // the user takes a moment: an answer given the instant the question appears does not count
+  vi.spyOn(performance, "now").mockReturnValue(performance.now() + 1000);
   [...dialog.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Skip")!.click();
   await settle();
   expect(s.calls.sftpAnswer).toEqual([["sid-1", 1, 1, "skip"]]);

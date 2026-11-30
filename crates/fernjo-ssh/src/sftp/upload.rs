@@ -41,6 +41,10 @@ use super::{
 /// offers no rename that replaces, a file is replaced by removing it first; should the new one not
 /// take its name then, it is kept under its temporary name. These two steps, once begun, run in a
 /// task of their own and are finished also when the future is dropped.
+///
+/// A replacement gets the old file's permission bits, never setuid, setgid or sticky; the report
+/// says at its end how many files that was. It also names there every file that was replaced
+/// through a link, because the question about it names only the link.
 pub async fn upload<H: JobHooks>(
     client: &SftpClient,
     sources: &[PathBuf],
@@ -48,8 +52,55 @@ pub async fn upload<H: JobHooks>(
     hooks: &H,
 ) -> Outcome {
     let mut report = Report::default();
-    let result = run(client, sources, target, hooks, &mut report).await;
+    let mut dropped = Dropped::default();
+    let mut linked = Report::default();
+    let result = run(
+        client,
+        sources,
+        target,
+        hooks,
+        &mut report,
+        &mut dropped,
+        &mut linked,
+    )
+    .await;
+    // After what failed, so that these lines push no failure out of the report.
+    dropped.tell(&mut report);
+    report.append(linked);
     Outcome::new(result, report)
+}
+
+/// The replacements that did not get the setuid, setgid or sticky bits of the old file: one line
+/// for all of them, at the end, so that they push no failure out of the report.
+#[derive(Default)]
+struct Dropped {
+    count: u64,
+    /// The local name of the first, fit to be shown.
+    first: String,
+}
+
+impl Dropped {
+    fn add(&mut self, local: &str) {
+        if self.count == 0 {
+            self.first = shown(local.as_bytes());
+        }
+        self.count += 1;
+    }
+
+    fn tell(self, report: &mut Report) {
+        let first = self.first;
+        match self.count {
+            0 => {}
+            1 => report.push(format!(
+                "{first}: uploaded; the setuid, setgid and sticky bits of the file it was to \
+                 replace were not set."
+            )),
+            count => report.push(format!(
+                "{count} files were uploaded, the first being {first}; the setuid, setgid and \
+                 sticky bits of the files they were to replace were not set."
+            )),
+        }
+    }
 }
 
 async fn run<H: JobHooks>(
@@ -58,6 +109,8 @@ async fn run<H: JobHooks>(
     target: &RemotePath,
     hooks: &H,
     report: &mut Report,
+    dropped: &mut Dropped,
+    linked: &mut Report,
 ) -> Result<(), SftpError> {
     let sources = walk_sources(sources, client.limits(), hooks, report).await?;
     let mut progress = Progress::default();
@@ -81,6 +134,8 @@ async fn run<H: JobHooks>(
         client,
         hooks,
         report,
+        dropped,
+        linked,
         progress,
         claims: NameClaims::new(Platform::Linux),
         overwrites: Overwrites::default(),
@@ -255,6 +310,9 @@ struct Job<'a, H> {
     client: &'a SftpClient,
     hooks: &'a H,
     report: &'a mut Report,
+    dropped: &'a mut Dropped,
+    /// A line for each file that was replaced through a link.
+    linked: &'a mut Report,
     progress: Progress,
     claims: NameClaims,
     overwrites: Overwrites,
@@ -668,11 +726,13 @@ impl<H: JobHooks> Job<'_, H> {
     ) -> Result<bool, Stop> {
         let temp = temp_path(&place.path)?;
         // The permissions of the file that is replaced. While the new one is not complete, only
-        // its owner gets any of them.
-        let bits = match place.approval {
-            Approval::Replace { stat, .. } => stat.permissions.map(|bits| bits & 0o7777),
+        // its owner gets any of them. Never setuid, setgid or sticky: the new file belongs to
+        // whoever uploads it, and whoever made the old one would run it with those rights.
+        let old = match place.approval {
+            Approval::Replace { stat, .. } => stat.permissions,
             Approval::New | Approval::Merge => None,
         };
+        let bits = old.map(|bits| bits & 0o777);
         let while_written = bits.map(|bits| bits & 0o700);
         // Should the job give up while the reply is under way, the file is removed once it comes.
         let made = self
@@ -705,6 +765,18 @@ impl<H: JobHooks> Job<'_, H> {
         // Does nothing once the file has its name, or is kept on purpose.
         if part.discard().await.is_err() {
             self.tell_left(local, &temp);
+        }
+        if matches!(done, Ok(true)) && old.is_some_and(|bits| bits & 0o7000 != 0) {
+            self.dropped.add(local);
+        }
+        if matches!(done, Ok(true))
+            && matches!(place.approval, Approval::Replace { linked: true, .. })
+        {
+            let target = shown(place.path.as_bytes());
+            self.linked.about(
+                local.as_bytes(),
+                &format!("the file \"{target}\", which a link points to, was replaced."),
+            );
         }
         done
     }

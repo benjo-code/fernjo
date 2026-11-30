@@ -1,5 +1,5 @@
 import { flushSync, mount, tick, unmount } from "svelte";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import tokens from "../../styles/tokens.css?raw";
 import { FilesStore } from "../files.svelte";
 import { apiError, mockApi, remoteEntry, remoteListing, transferJob } from "../testing";
@@ -109,7 +109,67 @@ async function submit() {
   await settle();
 }
 
+/**
+ * jsdom lays nothing out: every element is made 900 px wide, remembers how far it was scrolled,
+ * and reports its size changes only when the test says so.
+ */
+function layout() {
+  const scrolled = new WeakMap<Element, number>();
+  const resized: (() => void)[] = [];
+  Object.defineProperty(HTMLElement.prototype, "scrollWidth", {
+    configurable: true,
+    get: () => 900,
+  });
+  Object.defineProperty(HTMLElement.prototype, "scrollLeft", {
+    configurable: true,
+    get(this: Element) {
+      return scrolled.get(this) ?? 0;
+    },
+    set(this: Element, left: number) {
+      scrolled.set(this, left);
+    },
+  });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(on: () => void) {
+        resized.push(on);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  return {
+    resize: () => resized.forEach((on) => on()),
+    restore: () => {
+      delete (HTMLElement.prototype as { scrollWidth?: number }).scrollWidth;
+      delete (HTMLElement.prototype as { scrollLeft?: number }).scrollLeft;
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
 describe("FilePanel", () => {
+  test("a long path is scrolled to the folder that is shown, also after a resize", async () => {
+    const page = layout();
+    try {
+      await setup();
+      const nav = () => panel().querySelector<HTMLElement>("nav")!;
+      expect(nav().scrollLeft).toBe(900);
+      // another folder
+      nav().scrollLeft = 0;
+      button("Refresh").click();
+      await settle();
+      expect(nav().scrollLeft).toBe(900);
+      // the panel got narrower
+      nav().scrollLeft = 0;
+      page.resize();
+      expect(nav().scrollLeft).toBe(900);
+    } finally {
+      page.restore();
+    }
+  });
+
   test("shows the path and entries", async () => {
     await setup();
     expect(panel()).not.toBeNull();

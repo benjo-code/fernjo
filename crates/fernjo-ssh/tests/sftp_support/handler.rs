@@ -14,7 +14,7 @@ use super::tree::{
     Content, FILE, FOLDER, Node, TYPE_MASK, Tree, children, file, join, parent, put, resolve,
     with_mode,
 };
-use super::{BATCH, Behaviour, HOME, MAX_PACKET_LEN, MTIME, Op};
+use super::{BATCH, Behaviour, HOME, MAX_PACKET_LEN, MTIME, Op, swap_for_link};
 
 /// An open folder (what is still to be sent, and the replies so far) or an open file (its path,
 /// and whether it was opened for writing).
@@ -97,6 +97,18 @@ pub(super) struct Server {
 impl Server {
     fn has(&self, wanted: impl Fn(&Behaviour) -> bool) -> bool {
         self.behaviours.iter().any(wanted)
+    }
+
+    /// Carries out a [`Behaviour::LinkOn`] that waits for this request.
+    fn link_on(&mut self, op: Op, asked: &[u8]) {
+        let due = self.behaviours.iter().position(|behaviour| {
+            matches!(behaviour, Behaviour::LinkOn { on, path, .. } if *on == op && path == asked)
+        });
+        if let Some(due) = due
+            && let Behaviour::LinkOn { at, to, .. } = self.behaviours.remove(due)
+        {
+            swap_for_link(&mut lock(&self.state), &at, &to);
+        }
     }
 
     async fn gate(&self, op: Op) {
@@ -195,9 +207,17 @@ impl server::Handler for Server {
 
     async fn realpath(&mut self, id: u32, path: SftpString) -> Result<Name, Self::Error> {
         self.gate(Op::Realpath).await;
+        self.link_on(Op::Realpath, path.as_bytes());
         for behaviour in &self.behaviours {
             if let Behaviour::Realpath(answer) = behaviour {
                 return names(id, vec![file(answer.clone(), FileAttributes::default())]);
+            }
+            if matches!(behaviour, Behaviour::TextRealpath) {
+                let asked = path.as_bytes().to_vec();
+                return names(id, vec![file(asked, FileAttributes::default())]);
+            }
+            if matches!(behaviour, Behaviour::RefuseRealpath(at) if at == path.as_bytes()) {
+                return Err(status(StatusCode::PermissionDenied));
             }
         }
         let state = lock(&self.state);
@@ -529,6 +549,7 @@ impl server::Handler for Server {
     /// Removes anything but a folder; a link itself.
     async fn remove(&mut self, id: u32, filename: SftpString) -> Result<Status, Self::Error> {
         self.gate(Op::Remove).await;
+        self.link_on(Op::Remove, filename.as_bytes());
         let removed = self.remove_now(id, filename.as_bytes());
         lock(&self.state).removes += 1;
         for behaviour in &self.behaviours {

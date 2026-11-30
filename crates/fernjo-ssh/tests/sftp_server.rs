@@ -188,11 +188,11 @@ async fn a_cut_connection_loses_the_client() {
     };
     let (port, proxy) = proxy(server.addr.clone()).await;
     let (_session, rx, client) = open(&server, "127.0.0.1", port).await;
+    let ended = drain(rx);
     timeout(WAIT, client.home())
         .await
         .expect("home timed out")
         .unwrap();
-    let ended = drain(rx);
 
     proxy.abort();
     let error = timeout(WAIT, client.home())
@@ -371,7 +371,11 @@ async fn replacing_keeps_the_mode() {
         .expect("upload timed out");
 
     assert_eq!(outcome.ending, Ending::Done);
-    assert_eq!(outcome.report.lines, Vec::<String>::new());
+    // The one line names the file that was replaced through the link.
+    let lines = &outcome.report.lines;
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let replaced = "/target\", which a link points to, was replaced.";
+    assert!(lines[0].ends_with(replaced), "{lines:?}");
     assert_eq!(
         hooks.questions(),
         [

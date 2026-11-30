@@ -561,7 +561,9 @@ describe("ImportDialog", () => {
     expect(scope().value).toBe("");
     expect(withPasswords().checked).toBe(false);
     expect(input("mremoteng-password")).toBeNull();
-    expect(shownText()).toContain("Names, hosts and user names are readable in the file.");
+    expect(shownText()).toContain(
+      "Names, descriptions, hosts, user names and domains are readable in the file.",
+    );
     expect(shownText()).not.toContain("only as safe as");
     expect(save().getAttribute("aria-disabled")).toBe("false");
     await click("Save file…");
@@ -599,7 +601,9 @@ describe("ImportDialog", () => {
     expect(shownText()).toContain(
       "At least 12 characters. A file with passwords is only as safe as its master password.",
     );
-    expect(shownText()).toContain("Names, hosts and user names are readable in the file.");
+    expect(shownText()).toContain(
+      "Names, descriptions, hosts, user names and domains are readable in the file.",
+    );
     const refused = async () => {
       expect(save().getAttribute("aria-disabled")).toBe("true");
       await click("Save file…");
@@ -647,6 +651,7 @@ describe("ImportDialog", () => {
     await typeMaster(MASTER);
     await click("Export for mRemoteNG…");
     await click("Export for mRemoteNG…");
+    await togglePasswords();
     expect(input("mremoteng-password").value).toBe("");
     expect(input("mremoteng-repeat").value).toBe("");
 
@@ -655,6 +660,51 @@ describe("ImportDialog", () => {
     await click("Close");
     expect(onclose).toHaveBeenCalledTimes(1);
     expect(fields.map((f) => f.value)).toEqual(["", ""]);
+  });
+
+  test("include_passwords_starts_unticked_each_time_the_form_opens", async () => {
+    await setup({ exportMremoteng: async () => written() });
+    const reopened = () => {
+      expect(withPasswords().checked).toBe(false);
+      expect(input("mremoteng-password")).toBeNull();
+    };
+    // closed by its own button
+    await click("Export for mRemoteNG…");
+    await togglePasswords();
+    await click("Export for mRemoteNG…");
+    await click("Export for mRemoteNG…");
+    reopened();
+    // closed by the other form
+    await togglePasswords();
+    await click("Full backup…");
+    await click("Export for mRemoteNG…");
+    reopened();
+    // closed by a saved file
+    await togglePasswords();
+    await typeMaster(MASTER);
+    await click("Save file…");
+    await click("Export for mRemoteNG…");
+    reopened();
+  });
+
+  test("tab_reaches_an_open_report_list", async () => {
+    const skipped = [{ path: "Site / old", text: "Not exported." }];
+    await setup({
+      exportMremoteng: async () => ({ fileName: "m.xml", report: report({ skipped }) }),
+    });
+    await click("Export for mRemoteNG…");
+    await click("Save file…");
+    const toggle = [...document.querySelectorAll("button")].find((b) =>
+      b.textContent!.includes("Skipped (1)"),
+    )!;
+    toggle.click();
+    await settle();
+    toggle.focus();
+    tab();
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Skipped lines");
+    // and goes on from there
+    tab();
+    expect(document.activeElement?.textContent?.trim()).toBe("mRemoteNG file…");
   });
 
   // the form closes after the result is shown and takes the focused submit button with it
@@ -693,6 +743,7 @@ describe("ImportDialog", () => {
     type(input("backup-password"), "long enough 1");
     await click("Export for mRemoteNG…");
     expect(input("backup-password")).toBeNull();
+    await togglePasswords();
     expect(input("mremoteng-password").value).toBe("");
     await click("Full backup…");
     expect(input("backup-password").value).toBe("");

@@ -4,7 +4,7 @@ fernjo writes the connection tree, or one folder of it, as an mRemoteNG `confCon
 
 ## What is exported
 
-The whole tree, or one folder. A chosen folder becomes the only top node; the user name, domain, port, resolution, colour depth and credential it inherits from above count as set on the folder itself (keepalive and clipboard too, for the report). Nothing else from outside the folder is written. An id that is not a folder is refused.
+The whole tree, or one folder. A chosen folder becomes the only top node; the user name, domain, port, resolution, colour depth and credential it inherits from above count as set on the folder itself (keepalive and clipboard too, for the report). An inherited credential counts only when a connection in the folder is in effect using it; otherwise neither its password nor the user name and domain stored on it are written. An inherited private-key credential gives its user name only when an SSH connection in the folder takes it. Nothing else from outside the folder is written. An id that is not a folder is refused.
 
 Not exported: private keys, vault entry names and notes, quick connect targets, known hosts and certificate pins. mRemoteNG has no attribute for the clipboard switch or the SSH keepalive.
 

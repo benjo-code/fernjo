@@ -795,6 +795,11 @@ async fn the_refusals_of_the_panel_are_sentences() {
     ] {
         assert_eq!(refused.unwrap_err().message, sentence);
     }
+    let gone = sftp_cancel(&r.st, "gone", id).unwrap_err();
+    assert_eq!(gone.message, "There is no such session.");
+    let web = "https://example.invalid/file".parse().unwrap();
+    let web = handlers::local_path(tauri_plugin_dialog::FilePath::Url(web)).unwrap_err();
+    assert_eq!(web.message, "The chosen file is not a local file.");
 
     let files = r.files();
     files.session_ended();
@@ -804,6 +809,69 @@ async fn the_refusals_of_the_panel_are_sentences() {
     // a command that has the panel already is refused with the same words
     let planned = files.look(|_| Ok(())).unwrap_err();
     assert_eq!(planned.message, shell);
+}
+
+#[tokio::test]
+async fn a_file_dialog_says_what_it_does_and_names_the_server() {
+    let r = rig(tree()).await;
+    for (dialog, title) in [
+        (
+            FileDialog::Download,
+            "Download from “127.0.0.1”: choose where to save",
+        ),
+        (
+            FileDialog::UploadFiles,
+            "Upload to “127.0.0.1”: choose files",
+        ),
+        (
+            FileDialog::UploadFolder,
+            "Upload to “127.0.0.1”: choose a folder",
+        ),
+    ] {
+        assert_eq!(dialog_title(&r.st, &r.id, dialog), title);
+        // two dialogs that could be taken for each other read differently
+        let unknown = dialog_title(&r.st, "gone", dialog);
+        assert_eq!(unknown, title.replace("“127.0.0.1”", "the server"));
+    }
+}
+
+#[test]
+fn a_dialog_title_takes_the_connections_name_cut_to_one_short_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = AppState::open(Some(dir.path().to_path_buf()));
+    let long = format!("web\n{}", "x".repeat(200));
+    let node = crate::commands::with_store(&st, |store| {
+        Ok(store.create_connection(None, None, &long, fernjo_core::Protocol::Ssh, "h")?)
+    })
+    .unwrap();
+    let channel = Channel::new(|_: InvokeResponseBody| Ok(()));
+    let id = st
+        .sessions
+        .restore(&st, Target::Node(node), channel, 80, 24)
+        .unwrap();
+    let title = dialog_title(&st, &id, FileDialog::Download);
+    let name = format!("web {}…", "x".repeat(56));
+    assert_eq!(
+        title,
+        format!("Download from “{name}”: choose where to save")
+    );
+}
+
+#[test]
+fn both_file_dialogs_are_given_their_title() {
+    // the handlers need an app, so the calls are pinned by their lines
+    let set: Vec<&str> = include_str!("../sftp_commands.rs")
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.contains("set_title("))
+        .collect();
+    assert_eq!(
+        set,
+        [
+            "let mut dialog = app.dialog().file().set_title(title);",
+            "let dialog = app.dialog().file().set_title(title);",
+        ]
+    );
 }
 
 #[test]

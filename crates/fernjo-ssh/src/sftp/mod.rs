@@ -37,6 +37,12 @@ pub use upload::upload;
 
 /// Largest SFTP packet taken from a server.
 const MAX_PACKET_LEN: u32 = 256 * 1024;
+/// Longest handle a server may give; the protocol's own limit.
+const MAX_HANDLE_LEN: usize = 256;
+/// Most requests that wait to be written to the stream, whole or in part. Replies are what paces
+/// the requests, and a server may answer what it never read; an honest one leaves at most the
+/// requests under way, far fewer. A request is at most about 33 KiB.
+const MAX_UNSENT_REQUESTS: usize = 512;
 /// Longest remote path, in bytes.
 const MAX_PATH_LEN: usize = 4096;
 /// Longest new name, in bytes.

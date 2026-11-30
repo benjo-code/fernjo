@@ -567,7 +567,7 @@ release_yml="$root/.github/workflows/release.yml"
 checkout_refs_are_full_tag_refs() {
   local refs
   refs="$(awk '/uses: actions\/checkout@/ { c = 1; next } c && /^ *ref:/ { print; c = 0 } /^ *- / { c = 0 }' "$release_yml")"
-  [ "$(printf '%s\n' "$refs" | grep -c .)" -eq 6 ] && ! printf '%s\n' "$refs" | grep -vq "refs/tags/"
+  [ "$(grep -c . <<<"$refs")" -eq 6 ] && ! grep -vq "refs/tags/" <<<"$refs"
 }
 assert_true release_checkouts_use_full_tag_refs checkout_refs_are_full_tag_refs
 upload_skips_forks() {
@@ -599,59 +599,60 @@ job_block() {
 }
 hub_image_is_the_only_job_with_packages_write() {
   [ "$(grep -c 'packages: write' "$release_yml")" -eq 1 ] &&
-    job_block hub-image | grep -Fxq '      packages: write'
+    grep -Fxq '      packages: write' <<<"$(job_block hub-image)"
 }
 assert_true release_hub_image_is_the_only_job_with_packages_write hub_image_is_the_only_job_with_packages_write
 hub_image_build_has_read_only_permissions() {
   local perms
-  perms="$(job_block hub-image-build | awk '/^    permissions:$/ { p = 1; next } p && /^      [a-z-]+:/ { print; next } p { exit }')"
+  perms="$(awk '/^    permissions:$/ { p = 1; next } p && /^      [a-z-]+:/ { print; next } p { exit }' <<<"$(job_block hub-image-build)")"
   [ "$perms" = '      contents: read' ]
 }
 assert_true release_hub_image_build_has_read_only_permissions hub_image_build_has_read_only_permissions
 hub_image_runs_only_on_a_tag_push() {
   local block
   block="$(job_block hub-image)"
-  printf '%s\n' "$block" | grep -Fxq "    if: github.event_name != 'pull_request' && startsWith(github.ref, 'refs/tags/v')" &&
-    printf '%s\n' "$block" | grep -Fxq '    needs: hub-image-build'
+  grep -Fxq "    if: github.event_name != 'pull_request' && startsWith(github.ref, 'refs/tags/v')" <<<"$block" &&
+    grep -Fxq '    needs: hub-image-build' <<<"$block"
 }
 assert_true release_hub_image_runs_only_on_a_tag_push hub_image_runs_only_on_a_tag_push
 hub_image_build_matrix_has_both_architectures() {
   local block
   block="$(job_block hub-image-build)"
-  printf '%s\n' "$block" | grep -Fq 'os: ubuntu-latest' && printf '%s\n' "$block" | grep -Fq 'os: ubuntu-24.04-arm'
+  grep -Fq 'os: ubuntu-latest' <<<"$block" && grep -Fq 'os: ubuntu-24.04-arm' <<<"$block"
 }
 assert_true release_hub_image_build_matrix_has_both_architectures hub_image_build_matrix_has_both_architectures
 hub_image_upload_skips_forks() {
-  job_block hub-image-build | awk '/uses: actions\/upload-artifact@/ { getline; print; exit }' |
-    grep -Fq "if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository"
+  grep -Fq "if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository" \
+    <<<"$(awk '/uses: actions\/upload-artifact@/ { getline; print; exit }' <<<"$(job_block hub-image-build)")"
 }
 assert_true release_hub_image_upload_skips_fork_pull_requests hub_image_upload_skips_forks
 pull_request_paths_cover_the_hub_image() {
   local paths want
   paths="$(awk '/^on:/ { o = 1; next } o && /^[^ ]/ { o = 0 } o && /^  pull_request:/ { p = 1; next } p && /^  [a-z_]+:/ { p = 0 } p && /^      - / { print }' "$release_yml")"
   for want in crates/fernjo-hub/Containerfile 'crates/fernjo-hub/deploy/**' .dockerignore; do
-    printf '%s\n' "$paths" | grep -Fxq "      - $want" || return 1
+    grep -Fxq "      - $want" <<<"$paths" || return 1
   done
 }
 assert_true release_pull_request_paths_cover_the_hub_image_inputs pull_request_paths_cover_the_hub_image
 hub_image_pushes_with_a_digest_check() {
-  job_block hub-image | grep -Fxq '      - name: Push the manifest list' &&
-    job_block hub-image | grep -Fxq '      - name: Check that every tag has the same digest'
+  grep -Fxq '      - name: Push the manifest list' <<<"$(job_block hub-image)" &&
+    grep -Fxq '      - name: Check that every tag has the same digest' <<<"$(job_block hub-image)"
 }
 assert_true release_hub_image_pushes_with_a_digest_check hub_image_pushes_with_a_digest_check
 # The installer release must not be published while the image it points at is missing: the published
 # release is immutable and its deploy files pin that image.
 publish_waits_for_the_hub_image() {
-  job_block publish | awk '/^    needs:$/ { n = 1; next } n && /^      - / { sub(/^ +/, ""); print; next } n { exit }' | sort | tr '\n' ' ' |
-    grep -Fxq -- '- build - hub-image - verify-signatures '
+  local needs
+  needs="$(awk '/^    needs:$/ { n = 1; next } n && /^      - / { sub(/^ +/, ""); print; next } n { exit }' <<<"$(job_block publish)" | sort | tr '\n' ' ')"
+  [ "$needs" = '- build - hub-image - verify-signatures ' ]
 }
 assert_true release_publish_waits_for_the_hub_image publish_waits_for_the_hub_image
 hub_image_checks_the_registry_digests() {
-  job_block hub-image | grep -Fq "skopeo inspect --format '{{.Digest}}'"
+  grep -Fq "skopeo inspect --format '{{.Digest}}'" <<<"$(job_block hub-image)"
 }
 assert_true release_hub_image_checks_the_registry_digests hub_image_checks_the_registry_digests
 hub_image_annotates_the_index_with_the_source() {
-  job_block hub-image | grep -Fq 'podman manifest annotate --index --annotation org.opencontainers.image.source=https://github.com/benjo-code/fernjo'
+  grep -Fq 'podman manifest annotate --index --annotation org.opencontainers.image.source=https://github.com/benjo-code/fernjo' <<<"$(job_block hub-image)"
 }
 assert_true release_hub_image_annotates_the_index_with_the_source hub_image_annotates_the_index_with_the_source
 
@@ -663,57 +664,57 @@ tag_only_if="    if: github.event_name != 'pull_request' && startsWith(github.re
 sign_job_is_the_only_one_that_names_the_signing_secrets() {
   local all in_sign
   all="$(grep -cE '^[^#]*(TAURI_SIGNING|secrets\.)' "$release_yml")"
-  in_sign="$(job_block sign | grep -cE '^[^#]*(TAURI_SIGNING|secrets\.)')"
+  in_sign="$(grep -cE '^[^#]*(TAURI_SIGNING|secrets\.)' <<<"$(job_block sign)")"
   [ "$in_sign" -ge 2 ] && [ "$all" -eq "$in_sign" ] &&
-    job_block sign | grep -Eq '^[^#]*TAURI_SIGNING_PRIVATE_KEY:' &&
-    job_block sign | grep -Eq '^[^#]*TAURI_SIGNING_PRIVATE_KEY_PASSWORD:'
+    grep -Eq '^[^#]*TAURI_SIGNING_PRIVATE_KEY:' <<<"$(job_block sign)" &&
+    grep -Eq '^[^#]*TAURI_SIGNING_PRIVATE_KEY_PASSWORD:' <<<"$(job_block sign)"
 }
 assert_true release_sign_job_is_the_only_one_that_names_the_signing_secrets sign_job_is_the_only_one_that_names_the_signing_secrets
 signing_secrets_only_in_env_of_one_step() {
-  job_block sign | awk '
+  awk '
     /^      - / { step++; inenv = 0 }
     /^        env:$/ { inenv = 1; next }
     /^        [a-z-]+:/ { inenv = 0 }
     /^[^#]*TAURI_SIGNING/ { n++; if (!inenv) bad = 1; steps[step] = 1 }
-    END { c = 0; for (s in steps) c++; exit (bad || n != 2 || c != 1) }'
+    END { c = 0; for (s in steps) c++; exit (bad || n != 2 || c != 1) }' <<<"$(job_block sign)"
 }
 assert_true release_signing_secrets_only_in_env_of_one_step signing_secrets_only_in_env_of_one_step
 sign_job_has_only_contents_read() {
   local perms
-  perms="$(job_block sign | awk '/^    permissions:$/ { p = 1; next } p && /^      [a-z-]+:/ { print; next } p { exit }')"
+  perms="$(awk '/^    permissions:$/ { p = 1; next } p && /^      [a-z-]+:/ { print; next } p { exit }' <<<"$(job_block sign)")"
   [ "$perms" = '      contents: read' ] &&
-    job_block sign | grep -Fxq '    environment: release-signing' &&
-    job_block sign | grep -Fxq '    needs: build'
+    grep -Fxq '    environment: release-signing' <<<"$(job_block sign)" &&
+    grep -Fxq '    needs: build' <<<"$(job_block sign)"
 }
 assert_true release_sign_job_has_only_contents_read sign_job_has_only_contents_read
 publish_needs_verify_signatures() {
-  job_block publish | awk '/^    needs:$/ { n = 1; next } n && /^      - / { sub(/^ +/, ""); print; next } n { exit }' | grep -Fxq -- '- verify-signatures' &&
-    job_block verify-signatures | grep -Fxq '    needs: sign'
+  grep -Fxq -- '- verify-signatures' <<<"$(awk '/^    needs:$/ { n = 1; next } n && /^      - / { sub(/^ +/, ""); print; next } n { exit }' <<<"$(job_block publish)")" &&
+    grep -Fxq '    needs: sign' <<<"$(job_block verify-signatures)"
 }
 assert_true release_publish_needs_verify_signatures publish_needs_verify_signatures
 pull_request_runs_skip_sign() {
   local j
   for j in sign verify-signatures publish; do
-    job_block "$j" | grep -Fxq "$tag_only_if" || return 1
+    grep -Fxq "$tag_only_if" <<<"$(job_block "$j")" || return 1
   done
 }
 assert_true release_pull_request_runs_skip_sign pull_request_runs_skip_sign
 verify_signatures_job_has_no_secret_and_no_write() {
   local perms
-  perms="$(job_block verify-signatures | awk '/^    permissions:$/ { p = 1; next } p && /^      [a-z-]+:/ { print; next } p { exit }')"
+  perms="$(awk '/^    permissions:$/ { p = 1; next } p && /^      [a-z-]+:/ { print; next } p { exit }' <<<"$(job_block verify-signatures)")"
   [ "$perms" = '      contents: read' ] &&
-    ! job_block verify-signatures | grep -Eq '^[^#]*(secrets\.|environment:)' &&
-    [ "$(job_block verify-signatures | grep -c 'verify_update_signature')" -ge 1 ] &&
-    job_block verify-signatures | grep -Fq -- '--app-version'
+    ! grep -Eq '^[^#]*(secrets\.|environment:)' <<<"$(job_block verify-signatures)" &&
+    [ "$(grep -c 'verify_update_signature' <<<"$(job_block verify-signatures)")" -ge 1 ] &&
+    grep -Fq -- '--app-version' <<<"$(job_block verify-signatures)"
 }
 assert_true release_verify_signatures_job_has_no_secret_and_no_write verify_signatures_job_has_no_secret_and_no_write
 sign_job_signs_the_four_update_files_with_the_version() {
   local b
   b="$(job_block sign)"
-  printf '%s\n' "$b" | grep -Fq 'node node_modules/@tauri-apps/cli/tauri.js signer sign --app-version' &&
-    printf '%s\n' "$b" | grep -Fq 'pnpm install --frozen-lockfile --ignore-scripts' &&
-    printf '%s\n' "$b" | grep -Fq 'name: update-signatures' &&
-    ! printf '%s\n' "$b" | grep -Eq '^[^#]*(merge-multiple|actions/cache|rust-cache|[[:space:]]cache[[:space:]]*:)'
+  grep -Fq 'node node_modules/@tauri-apps/cli/tauri.js signer sign --app-version' <<<"$b" &&
+    grep -Fq 'pnpm install --frozen-lockfile --ignore-scripts' <<<"$b" &&
+    grep -Fq 'name: update-signatures' <<<"$b" &&
+    ! grep -Eq '^[^#]*(merge-multiple|actions/cache|rust-cache|[[:space:]]cache[[:space:]]*:)' <<<"$b"
 }
 assert_true release_sign_job_signs_with_the_app_version_and_runs_no_dependency_script sign_job_signs_the_four_update_files_with_the_version
 # The step that holds the key starts the CLI with node directly. Through pnpm, node_modules/.bin is
@@ -722,7 +723,7 @@ assert_true release_sign_job_signs_with_the_app_version_and_runs_no_dependency_s
 # found. A change to the step is made here too, on purpose.
 signing_step_is_exactly_the_reviewed_one() {
   local step want
-  step="$(job_block sign | awk '/^      - name: Sign the update files$/ { p = 1 } p && /^      - uses:/ { exit } p' | grep -vE '^[[:space:]]*(#|$)')"
+  step="$(grep -vE '^[[:space:]]*(#|$)' <<<"$(awk '/^      - name: Sign the update files$/ { p = 1 } p && /^      - uses:/ { exit } p' <<<"$(job_block sign)")")"
   want="$(
     cat <<'EOF'
       - name: Sign the update files
@@ -743,7 +744,7 @@ signing_step_is_exactly_the_reviewed_one() {
 EOF
   )"
   [ "$step" = "$want" ] &&
-    ! job_block sign | grep -vE '^[[:space:]]*#' | grep -qE 'PATH|GITHUB_ENV|BASH_ENV|NODE_OPTIONS|node_modules/\.bin'
+    ! grep -qE 'PATH|GITHUB_ENV|BASH_ENV|NODE_OPTIONS|node_modules/\.bin' <<<"$(grep -vE '^[[:space:]]*#' <<<"$(job_block sign)")"
 }
 assert_true release_signing_step_is_exactly_the_reviewed_one signing_step_is_exactly_the_reviewed_one
 # What a cache restores is compiled into the files `sign` signs, and code run by CI on the default
@@ -751,31 +752,31 @@ assert_true release_signing_step_is_exactly_the_reviewed_one signing_step_is_exa
 builds_restore_no_cache_on_a_tag() {
   local b
   b="$(job_block build)"
-  printf '%s\n' "$b" | grep -Fxq "          cache: \${{ env.RELEASE_TAG == '' && 'pnpm' || '' }}" &&
-    printf '%s\n' "$b" | grep -A1 'uses: Swatinem/rust-cache@' | grep -Fxq "        if: env.RELEASE_TAG == ''" &&
+  grep -Fxq "          cache: \${{ env.RELEASE_TAG == '' && 'pnpm' || '' }}" <<<"$b" &&
+    grep -Fxq "        if: env.RELEASE_TAG == ''" <<<"$(grep -A1 'uses: Swatinem/rust-cache@' <<<"$b")" &&
     [ "$(grep -cE '^[^#]*(uses: (actions/cache|Swatinem/rust-cache)[@/]|[[:space:]]cache[[:space:]]*:)' "$release_yml")" -eq 2 ]
 }
 assert_true release_builds_restore_no_cache_on_a_tag builds_restore_no_cache_on_a_tag
 publish_writes_and_checks_latest_json_after_the_signatures() {
   local b w r s
   b="$(job_block publish)"
-  w="$(printf '%s\n' "$b" | grep -n 'write-latest-json.mjs "' | head -n 1 | cut -d: -f1)"
-  r="$(printf '%s\n' "$b" | grep -n -- '--release installers' | head -n 1 | cut -d: -f1)"
-  s="$(printf '%s\n' "$b" | grep -n 'sha256sum' | head -n 1 | cut -d: -f1)"
-  printf '%s\n' "$b" | grep -Fq 'name: update-signatures' &&
-    printf '%s\n' "$b" | grep -Fq 'node tools/write-latest-json.mjs "${TAG#v}" installers CHANGELOG.md' &&
-    printf '%s\n' "$b" | grep -Fq 'node tools/write-latest-json.mjs --check "${TAG#v}" installers' &&
-    printf '%s\n' "$b" | grep -Fq 'verify-installers.sh "${TAG#v}" --release installers' &&
+  w="$(grep -n -m 1 'write-latest-json.mjs "' <<<"$b" | cut -d: -f1)"
+  r="$(grep -n -m 1 -- '--release installers' <<<"$b" | cut -d: -f1)"
+  s="$(grep -n -m 1 'sha256sum' <<<"$b" | cut -d: -f1)"
+  grep -Fq 'name: update-signatures' <<<"$b" &&
+    grep -Fq 'node tools/write-latest-json.mjs "${TAG#v}" installers CHANGELOG.md' <<<"$b" &&
+    grep -Fq 'node tools/write-latest-json.mjs --check "${TAG#v}" installers' <<<"$b" &&
+    grep -Fq 'verify-installers.sh "${TAG#v}" --release installers' <<<"$b" &&
     [ -n "$w" ] && [ -n "$r" ] && [ -n "$s" ] && [ "$w" -lt "$r" ] && [ "$r" -lt "$s" ]
 }
 assert_true release_publish_writes_and_checks_latest_json_before_the_checksums publish_writes_and_checks_latest_json_after_the_signatures
 macos_builds_pack_the_app_bundle_as_a_tarball() {
   local b
   b="$(job_block build)"
-  [ "$(printf '%s\n' "$b" | grep -c 'bundles: dmg,app')" -eq 2 ] &&
-    printf '%s\n' "$b" | grep -Fq 'tar -C' &&
-    printf '%s\n' "$b" | grep -Fq 'app.tar.gz' &&
-    printf '%s\n' "$b" | grep -Fq 'bundle/*.app.tar.gz'
+  [ "$(grep -c 'bundles: dmg,app' <<<"$b")" -eq 2 ] &&
+    grep -Fq 'tar -C' <<<"$b" &&
+    grep -Fq 'app.tar.gz' <<<"$b" &&
+    grep -Fq 'bundle/*.app.tar.gz' <<<"$b"
 }
 assert_true release_macos_builds_pack_the_app_bundle_as_a_tarball macos_builds_pack_the_app_bundle_as_a_tarball
 
@@ -798,10 +799,34 @@ assert_exit environment_key_refused_in_a_list_item 1 "environment" bash "$check_
 # The real release workflow names an environment exactly once: the signing job's own line.
 release_names_the_environment_only_in_the_sign_job() {
   [ "$(grep -cE '^[^#]*environment[[:space:]]*:' "$release_yml")" -eq 1 ] &&
-    [ "$(job_block sign | grep -cE '^[^#]*environment[[:space:]]*:')" -eq 1 ] &&
-    job_block sign | grep -Fxq '    environment: release-signing'
+    [ "$(grep -cE '^[^#]*environment[[:space:]]*:' <<<"$(job_block sign)")" -eq 1 ] &&
+    grep -Fxq '    environment: release-signing' <<<"$(job_block sign)"
 }
 assert_true release_names_the_environment_only_in_the_sign_job release_names_the_environment_only_in_the_sign_job
+
+# A reader that stops early kills the writer with SIGPIPE, and pipefail then fails the check.
+checks_survive_a_large_job_block() {
+  local release_yml="$tmp/large-release.yml" i
+  {
+    printf 'jobs:\n  publish:\n    needs:\n      - build\n      - hub-image\n      - verify-signatures\n    runs-on: ubuntu-latest\n'
+    for ((i = 0; i < 4000; i++)); do printf '      # %064d\n' "$i"; done
+  } >"$release_yml"
+  publish_waits_for_the_hub_image
+}
+assert_true release_checks_survive_a_large_job_block checks_survive_a_large_job_block
+# So no check pipes a job block (or a variable that holds one): readers take a here-string, as in
+# `grep -Fxq '    needs: sign' <<<"$(job_block verify-signatures)"`.
+checks_do_not_pipe_from_a_block() {
+  local block_reader var_printer found
+  # Written in parts, so that these lines do not match themselves.
+  block_reader="job_""block[[:space:]]+[^|)]*"
+  var_printer='printf '\''%s\\n'\'' "\$[^"]*"[[:space:]]*'
+  found="$(grep -nE "($block_reader|$var_printer)[|]([^|]|\$)" "${BASH_SOURCE[0]}" | grep -vE '^[0-9]+:[[:space:]]*#')"
+  [ -z "$found" ] && return 0
+  echo "$found" | sed 's/^/     | /'
+  return 1
+}
+assert_true release_checks_do_not_pipe_from_a_block checks_do_not_pipe_from_a_block
 
 # The release job's signature check has its own tests, and `cargo test --workspace` runs the tests
 # of an example only when the manifest says `test = true`.

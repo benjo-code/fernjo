@@ -12,7 +12,7 @@ Working now:
 
 - Connection tree with nested folders; folders pass settings such as username, credential or port down to their connections
 - SSH sessions in tabs with a full terminal (xterm.js), agent/key/password/keyboard-interactive login and host key verification
-- File panel next to an SSH terminal (SFTP): browse, upload (button or drag and drop), download, rename, delete and create folders. Not part of v0.4.0 and not yet tried by hand in the app; see "Files" below
+- File panel next to an SSH terminal (SFTP): browse, upload (button or drag and drop), download, rename, delete and create folders. Not part of v0.4.0; see "Files" below
 - RDP sessions in tabs (IronRDP): TLS and network level authentication (NLA, required: a server that does not offer it is refused before the password is asked for), certificate pinning, a canvas that follows the tab size (or a fixed resolution), keyboard and mouse, text clipboard both ways (on by default for saved connections, off for quick connect; a tab that shares it shows a small clipboard mark) and an in-app full screen. Tried by the owner from Windows, macOS and Linux against Windows 11 hosts with development builds (`pnpm tauri dev`), not against Windows Server, and not yet in an installed release build; the clipboard depends on what each web view allows. Not supported: drive, printer and audio redirection, gateways and Kerberos. Known limit: a host whose certificate the TLS library (rustls) cannot use fails with "the server certificate is not supported" before any prompt: an RSA key under 2048 or over 8192 bits, a certificate that is not version 3, one with an unknown extension marked critical, or one that is not valid DER. A key type other than RSA, ECDSA P-256/P-384 or Ed25519 cannot connect either; usually the server then finds no common signature scheme and the error is the general "the secure connection to the server failed". Self-signed certificates, certificates signed with SHA-1 and certificates for another name or past their expiry date are fine (fernjo pins the certificate instead).
 - Encrypted credential vault (Argon2id + XChaCha20-Poly1305), optional unlock via the OS keychain
 - Import from mRemoteNG (`confCons.xml` 2.6, including saved passwords), export of the connections as JSON and an encrypted full backup with restore (formats in [Docs/backup-format.md](Docs/backup-format.md))
@@ -87,12 +87,13 @@ Double-click a connection (or press Enter on it) to open it as a tab; the contex
 On a connected SSH tab, the "Files" button at the end of the tab strip opens a panel with the server's files next to the terminal. It uses the tab's connection, so there is no second login. The server has to offer SFTP (OpenSSH does by default); plain SCP is not supported.
 
 - Upload with "Upload…" (files or a folder) or by dropping them onto the panel. Select entries and choose "Download", or double-click a file, then pick the folder to save to.
-- Nothing is overwritten without asking. Items that were skipped, renamed or could not be copied are listed with the transfer.
+- Nothing is overwritten without asking. The question takes no answer for a moment after it appears, so that keys you were typing do not answer it. Items that were skipped, renamed or could not be copied, and files replaced through a link, are listed with the transfer.
+- Downloaded files are not marked as coming from the internet (no Mark-of-the-Web, no quarantine attribute), so your system does not warn before opening them.
 - A small mark on the tab, and on the "Files" button while the panel is closed, shows that a transfer runs or waits for your answer.
 - Downloads never follow links on the server. Files are not resumed or synchronised, and times are not copied.
 - Deleting a folder deletes everything inside and cannot be undone.
 - A transfer that is cut off by a crash, a lost connection or a log out can leave a file ending in `.fernjo-part` behind. It is usually an incomplete copy you can delete (but see the next point).
-- On a server without the OpenSSH extension for atomic rename, replacing a file takes two steps, so a cut connection can leave the new file only under its `.fernjo-part` name. A file replaced on the server keeps its permissions, but its owner and group may change.
+- On a server without the OpenSSH extension for atomic rename, replacing a file takes two steps, so a cut connection can leave the new file only under its `.fernjo-part` name. A file replaced on the server keeps its permissions (but never setuid, setgid or sticky), and its owner and group may change.
 
 ### Keyboard shortcuts
 
@@ -113,7 +114,7 @@ Plain Ctrl+letter and Alt+letter always go to the shell. App shortcuts are Ctrl+
 | Select several connections (tree) | Ctrl+click | Cmd+click |
 | Select a range (tree) | Shift+click | Shift+click |
 
-Copy and paste only apply while the terminal has focus; elsewhere the page keeps its normal behaviour, except that F5 and Ctrl+R (Cmd+R on macOS) do not reload the app, which would end every session (in the file list they refresh the folder). In a remote desktop (RDP tab) only full screen and Ctrl+Tab belong to fernjo; every other key goes to the remote machine.
+Copy and paste only apply while the terminal has focus; elsewhere the page keeps its normal behaviour, except that F5 and Ctrl+R (Cmd+R on macOS) and a keyboard's Refresh key do not reload the app, which would end every session (in the file list F5 and Ctrl+R or Cmd+R refresh the folder). In a remote desktop (RDP tab) only full screen and Ctrl+Tab belong to fernjo; every other key goes to the remote machine.
 
 ## Setup
 

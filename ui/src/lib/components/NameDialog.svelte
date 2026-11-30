@@ -107,6 +107,8 @@
   .dialog {
     width: 360px;
     max-width: calc(100vw - var(--space-6));
+    max-height: calc(100vh - var(--space-6));
+    overflow-y: auto;
     padding: var(--space-5);
     background: var(--color-surface-raised);
     border: 1px solid var(--color-border);
@@ -115,12 +117,16 @@
     outline: none;
   }
 
-  /* it can hold a file name from the server, which may be one long word */
+  /* it can hold a file name from the server, which may be one long word: shown as it is, and
+     when it is very long it scrolls here, so the field and the buttons stay in the window */
   .title {
+    max-height: 40vh;
     margin: 0 0 var(--space-4);
+    overflow-y: auto;
     font-size: var(--text-md);
     font-weight: var(--weight-strong);
     overflow-wrap: anywhere;
+    white-space: pre-wrap;
   }
 
   input {

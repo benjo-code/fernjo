@@ -164,6 +164,12 @@ pub fn offer_message(data_home: &Path, appimage: &str) -> String {
     )
 }
 
+/// [`offer_message`] as it is handed to the dialog. On Linux, the only place it is shown, GTK reads
+/// the text as a printf format string, so a `%` in a path must arrive doubled.
+pub fn dialog_text(data_home: &Path, appimage: &str) -> String {
+    offer_message(data_home, appimage).replace('%', "%%")
+}
+
 /// Shows the dialog when it is due (Linux AppImage, not a scratch run). Never blocks: the answer is
 /// handled in the dialog callback, and a failed write is ignored (the entry is a convenience).
 #[cfg(target_os = "linux")]
@@ -192,7 +198,7 @@ pub fn offer(app: &tauri::AppHandle) {
     }
     let Some(appimage) = appimage else { return };
     app.dialog()
-        .message(offer_message(&data_home, &appimage))
+        .message(dialog_text(&data_home, &appimage))
         .title("Add fernjo to the application menu?")
         .kind(MessageDialogKind::Info)
         .buttons(MessageDialogButtons::YesNoCancelCustom(
@@ -437,6 +443,30 @@ mod tests {
         let text = offer_message(Path::new("/h/a b/share"), app);
         assert!(text.contains(" below /h/a b/share and "), "{text:?}");
         assert!(text.contains(&format!("\n{app}\n")), "{text:?}");
+    }
+
+    #[test]
+    fn gtk_gets_the_dialog_text_with_every_percent_sign_doubled() {
+        let app = "/home/u/100%s %n/fernjo.AppImage";
+        let home = Path::new("/h/50%/share");
+        let text = dialog_text(home, app);
+        assert!(
+            text.contains("/home/u/100%%s %%n/fernjo.AppImage"),
+            "{text:?}"
+        );
+        assert!(text.contains("/h/50%%/share"), "{text:?}");
+        assert_eq!(text, offer_message(home, app).replace('%', "%%"));
+    }
+
+    #[test]
+    fn the_dialog_is_shown_with_the_doubled_text() {
+        // the call is Linux-only code, so it is pinned by its line
+        let shown: Vec<&str> = include_str!("app_menu.rs")
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with(".message("))
+            .collect();
+        assert_eq!(shown, [".message(dialog_text(&data_home, &appimage))"]);
     }
 
     #[test]

@@ -67,13 +67,16 @@ export function routeKey(e: Key, mac: boolean, focus: FocusKind): AppAction | nu
   return action;
 }
 
+/** The key a keyboard may carry for the web browser's Refresh. */
+export const REFRESH_KEY = "BrowserRefresh";
+
 /**
  * Whether the key press makes the web view load the page again, which would end every session: F5
- * with any modifier, and Ctrl+R or Ctrl+Shift+R (on macOS also with Cmd). Ctrl+Alt is AltGr,
- * which types a character.
+ * and the Refresh key with any modifier, and Ctrl+R or Ctrl+Shift+R (on macOS also with Cmd).
+ * Ctrl+Alt is AltGr, which types a character.
  */
 export function isReloadKey(e: Key, mac: boolean): boolean {
-  if (e.key === "F5") return true;
+  if (e.key === "F5" || e.key === REFRESH_KEY) return true;
   if (e.altKey || chordLetter(e) !== "r") return false;
   return e.ctrlKey || (mac && e.metaKey);
 }

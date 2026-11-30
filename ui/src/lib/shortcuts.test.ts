@@ -34,6 +34,14 @@ describe("isReloadKey", () => {
     }
   });
 
+  test("the browser's own Refresh key, with any modifier", () => {
+    for (const mac of [false, true]) {
+      for (const mods of [{}, { ctrl: true }, { shift: true }, { ctrl: true, alt: true }]) {
+        expect(isReloadKey(k("BrowserRefresh", mods), mac)).toBe(true);
+      }
+    }
+  });
+
   test("Cmd+R counts on macOS only", () => {
     for (const mods of [{ meta: true }, { meta: true, shift: true }]) {
       expect(isReloadKey(k("r", mods), true)).toBe(true);

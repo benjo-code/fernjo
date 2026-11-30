@@ -102,6 +102,18 @@ pub enum Behaviour {
     Realpath(Vec<u8>),
     /// `realpath` does not follow a link at the end of the path.
     RealpathKeepsLinks,
+    /// `realpath` answers the path as it was asked, following no link at all.
+    TextRealpath,
+    /// `realpath` of exactly this path is not permitted.
+    RefuseRealpath(Vec<u8>),
+    /// As the first request of kind `on` for exactly `path` arrives, and before it is carried
+    /// out, another program puts a link to `to` at `at`.
+    LinkOn {
+        on: Op,
+        path: Vec<u8>,
+        at: Vec<u8>,
+        to: Vec<u8>,
+    },
     /// No file and no folder can be made directly in this folder.
     DenyCreate(Vec<u8>),
     /// The greeting does not offer `posix-rename@openssh.com`, and the request is unknown.
@@ -122,6 +134,15 @@ pub enum Behaviour {
     CountWrites,
     /// The path `.0` also names what is at `.1`, as on a file system that folds names.
     Alias(Vec<u8>, Vec<u8>),
+}
+
+/// Puts a link to `target` at `path`, in place of whatever was there and below it.
+fn swap_for_link(state: &mut State, path: &[u8], target: &[u8]) {
+    let content = Content::Link(target.to_vec());
+    let mut below = path.to_vec();
+    below.push(b'/');
+    state.tree.retain(|key, _| !key.starts_with(&below));
+    put(&mut state.tree, path, LINK | 0o777, content);
 }
 
 /// Looks into the running server and cuts its connection.
@@ -187,13 +208,7 @@ impl Control {
 
     /// Puts a link there, in place of whatever was at `path` and below it.
     pub fn put_link(&self, path: &str, target: &str) {
-        let content = Content::Link(target.as_bytes().to_vec());
-        let mut state = lock(&self.state);
-        let below = format!("{path}/");
-        state
-            .tree
-            .retain(|key, _| !key.starts_with(below.as_bytes()));
-        put(&mut state.tree, path.as_bytes(), LINK | 0o777, content);
+        swap_for_link(&mut lock(&self.state), path.as_bytes(), target.as_bytes());
     }
 
     /// Takes away what is at `path`.

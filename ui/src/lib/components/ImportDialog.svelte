@@ -248,13 +248,19 @@
     mremotengRepeat = "";
   }
 
+  /** The next time the form opens, passwords are left out again unless the box is ticked. */
+  function leavePasswordsOut() {
+    mremotengPasswords = false;
+    forgetMasterPassword();
+  }
+
   // one form at a time: each has its own yellow key
   function toggleBackup() {
     if (locked) return;
     backupOpen = !backupOpen;
     mremotengOpen = false;
     forgetBackupPassword();
-    forgetMasterPassword();
+    leavePasswordsOut();
   }
 
   function toggleMremoteng() {
@@ -262,7 +268,7 @@
     mremotengOpen = !mremotengOpen;
     backupOpen = false;
     forgetBackupPassword();
-    forgetMasterPassword();
+    leavePasswordsOut();
   }
 
   async function saveMremoteng(e: SubmitEvent) {
@@ -271,7 +277,10 @@
     const typed = mremotengPasswords ? mremotengPassword : null;
     forgetMasterPassword();
     await store.exportMremoteng(mremotengFolder || null, typed);
-    if (store.mremotengResult) mremotengOpen = false;
+    if (store.mremotengResult) {
+      mremotengOpen = false;
+      leavePasswordsOut();
+    }
   }
 
   async function exportConnections() {
@@ -314,7 +323,8 @@
       e.preventDefault();
       const items = [
         ...dialog.querySelectorAll<HTMLElement>(
-          "button:not(:disabled), input:not(:disabled), select:not(:disabled)",
+          // the last one: an open report list, which scrolls
+          'button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex="0"]',
         ),
       ];
       if (items.length === 0) return;
@@ -597,7 +607,9 @@
               master password.
             </p>
           {/if}
-          <p class="note">Names, hosts and user names are readable in the file.</p>
+          <p class="note">
+            Names, descriptions, hosts, user names and domains are readable in the file.
+          </p>
           <div class="actions">
             <button type="submit" class="btn primary" aria-disabled={locked || !mremotengOk}>
               Save file…

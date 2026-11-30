@@ -13,8 +13,9 @@ use tokio::sync::watch;
 use super::path::is_listed_name;
 use super::sever::{Cut, Severable};
 use super::{
-    JobLimits, MAX_EMPTY_REPLIES, MAX_LISTING_ENTRIES, MAX_LISTING_NAME_BYTES, MAX_PACKET_LEN,
-    MAX_PATH_LEN, RemotePath, SftpError, SftpOptions, check_new_name,
+    JobLimits, MAX_EMPTY_REPLIES, MAX_HANDLE_LEN, MAX_LISTING_ENTRIES, MAX_LISTING_NAME_BYTES,
+    MAX_PACKET_LEN, MAX_PATH_LEN, MAX_UNSENT_REQUESTS, RemotePath, SftpError, SftpOptions,
+    check_new_name,
 };
 
 /// What an entry is, from the file type in its permissions.
@@ -277,6 +278,26 @@ impl SftpClient {
         &self,
         reply: impl Future<Output = Result<T, ReplyError>>,
     ) -> Result<T, SftpError> {
+        self.queue()?;
+        self.answer(reply).await
+    }
+
+    /// Counts a request that is about to be queued. `russh-sftp` queues without a bound and takes
+    /// a reply for a request it has not sent yet, so a server that reads less than it answers
+    /// would make that queue grow for as long as it likes: such a channel is closed.
+    fn queue(&self) -> Result<(), SftpError> {
+        if self.is_lost() || self.inner.cut.queued() > MAX_UNSENT_REQUESTS {
+            self.close();
+            return Err(SftpError::Lost);
+        }
+        Ok(())
+    }
+
+    /// The reply to a request that [`Self::queue`] counted.
+    async fn answer<T>(
+        &self,
+        reply: impl Future<Output = Result<T, ReplyError>>,
+    ) -> Result<T, SftpError> {
         if self.is_lost() {
             self.close();
             return Err(SftpError::Lost);
@@ -374,19 +395,13 @@ impl SftpClient {
         offset: u64,
         data: &[u8],
     ) -> impl Future<Output = Result<(), SftpError>> + Send + use<'a> {
-        let sent = (!self.is_lost()).then(|| {
+        let sent = self.queue().map(|()| {
             let handle = file.id()?;
             self.inner.raw.write_nowait(handle, offset, data)
         });
         async move {
-            self.request(async move {
-                match sent {
-                    Some(sent) => sent?.await,
-                    // Not sent: `request` answers for the lost channel without waiting for this.
-                    None => Err(ReplyError::UnexpectedBehavior("closed".to_owned())),
-                }
-            })
-            .await?;
+            let sent = sent?;
+            self.answer(async move { sent?.await }).await?;
             Ok(())
         }
     }
@@ -448,6 +463,11 @@ impl SftpClient {
                     reply
                 }
             };
+            if reply.handle.as_ref().len() > MAX_HANDLE_LEN {
+                // Every further request would carry it.
+                client.close();
+                return Err(SftpError::Lost);
+            }
             Ok(OpenHandle {
                 client,
                 handle: Some(reply.handle),
@@ -665,3 +685,6 @@ impl Drop for OpenHandle {
         });
     }
 }
+
+#[cfg(test)]
+mod tests;

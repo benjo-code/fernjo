@@ -222,6 +222,7 @@ pub fn plan(
 ) -> Result<ExportPlan, ExportError> {
     let top = scope(tree, folder)?;
     let mut planner = Planner::new(credentials);
+    planner.no_ssh_takes = top.no_ssh_takes;
     let mut trail = Vec::new();
     // never sized by the tree: `take` refuses long before all of a huge one is planned
     let mut nodes = Vec::new();
@@ -246,8 +247,12 @@ pub fn plan(
 /// The top nodes of the export.
 struct Scope<'a> {
     nodes: &'a [Node],
-    /// For a chosen folder (the only node then): its own settings and everything it inherits.
+    /// For a chosen folder (the only node then): its own settings and everything it inherits, an
+    /// inherited credential only when a connection below is in effect using it.
     chosen: Option<Settings>,
+    /// A credential from above the chosen folder that no SSH connection below takes: if it is a
+    /// private key, nothing exported uses its user name.
+    no_ssh_takes: Option<CredentialId>,
 }
 
 impl Scope<'_> {
@@ -262,6 +267,7 @@ fn scope(tree: &Tree, folder: Option<NodeId>) -> Result<Scope<'_>, ExportError> 
         return Ok(Scope {
             nodes: tree.children(),
             chosen: None,
+            no_ssh_takes: None,
         });
     };
     let node = tree
@@ -278,11 +284,17 @@ fn scope(tree: &Tree, folder: Option<NodeId>) -> Result<Scope<'_>, ExportError> 
             Source::Local | Source::Folder { .. } => field.effective,
         }
     }
+    // A credential from above is a secret of a folder that is not exported: it goes along only
+    // when something exported connects with it.
+    let from_above = matches!(r.credential.source, Source::Folder { .. });
+    let credential = set(r.credential).filter(|_| !from_above || inherited_by(node, |_| true));
+    let no_ssh_takes =
+        credential.filter(|_| from_above && !inherited_by(node, |p| p == Protocol::Ssh));
     let settings = Settings {
         username: set(r.username),
         port: set(r.port),
         keepalive_secs: set(r.keepalive_secs),
-        credential: set(r.credential),
+        credential,
         domain: set(r.domain),
         rdp_resolution: set(r.rdp_resolution),
         rdp_color_depth: set(r.rdp_color_depth),
@@ -291,7 +303,26 @@ fn scope(tree: &Tree, folder: Option<NodeId>) -> Result<Scope<'_>, ExportError> 
     Ok(Scope {
         nodes: std::slice::from_ref(node),
         chosen: Some(settings),
+        no_ssh_takes,
     })
+}
+
+/// Whether a connection of a wanted protocol below `folder` takes the credential in effect on
+/// it: neither the connection nor a folder between them sets one of its own.
+fn inherited_by(folder: &Node, wanted: impl Fn(Protocol) -> bool) -> bool {
+    let mut stack = vec![folder];
+    while let Some(node) = stack.pop() {
+        match &node.kind {
+            NodeKind::Folder { children } => stack.extend(
+                children
+                    .iter()
+                    .filter(|child| child.settings.credential.is_none()),
+            ),
+            NodeKind::Connection { protocol, .. } if wanted(*protocol) => return true,
+            NodeKind::Connection { .. } => {}
+        }
+    }
+    false
 }
 
 fn default_port(protocol: Protocol) -> u16 {
@@ -486,6 +517,8 @@ struct Planner<'a> {
     entries: HashMap<CredentialId, Entry<'a>>,
     counts: Counts,
     passwords: usize,
+    /// See [`Scope::no_ssh_takes`].
+    no_ssh_takes: Option<CredentialId>,
     /// Nodes that set a credential (what an export without passwords leaves out).
     setters: usize,
     /// Bytes the file will hold at least: the fixed part of each node and its text.
@@ -505,6 +538,7 @@ impl<'a> Planner<'a> {
                 .collect(),
             counts: Counts::default(),
             passwords: 0,
+            no_ssh_takes: None,
             setters: 0,
             bytes: 0,
             partial: Lines::default(),
@@ -640,10 +674,15 @@ impl<'a> Planner<'a> {
         let hostname = self.field(trail, "host", host.as_ref())?;
 
         let entry = here.credential.and_then(|id| self.entries.get(&id));
-        // fernjo does not read a key entry for RDP, so it supplies nothing there
+        // fernjo does not read a key entry for RDP, so it supplies nothing there, and a folder
+        // does not carry the name of a key from outside the export that no SSH connection takes
         let entry_username = entry
             .filter(|e| {
-                matches!(e.secret, CredentialSecret::Password(_)) || protocol != Some(Protocol::Rdp)
+                matches!(e.secret, CredentialSecret::Password(_))
+                    || match protocol {
+                        Some(protocol) => protocol != Protocol::Rdp,
+                        None => here.credential != self.no_ssh_takes,
+                    }
             })
             .and_then(|e| e.username.clone());
         let username = here.username.clone().or(entry_username);

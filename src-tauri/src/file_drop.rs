@@ -1,5 +1,6 @@
-//! Files dropped on the window (M16). Rust keeps the paths; the UI learns only that something
-//! was dropped, how many items and where, and names the drop by its id.
+//! Files dropped on the window (M16). Rust keeps the paths; fernjo's event tells the UI only
+//! that something was dropped, how many items and where, and the UI names the drop by its id.
+//! (Tauri's own drag events also reach the page, with the paths; no command takes a path.)
 
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -26,6 +27,9 @@ struct Slot {
     /// The id of the newest drop; counts up and is never used twice.
     last: u64,
     pending: Option<Pending>,
+    /// The drag under way began in this app's own window, as far as the platform was asked
+    /// (`drag_origin`); its drop does not count.
+    drag_from_this_app: bool,
 }
 
 struct Pending {
@@ -57,6 +61,15 @@ impl DropSlot {
         (now.saturating_duration_since(pending.at) < DROP_LIFETIME).then_some(pending.paths)
     }
 
+    /// What the platform knows about the drag under way: whether the app's own window started it.
+    pub fn note_drag_source(&self, from_this_app: bool) {
+        self.slot().drag_from_this_app = from_this_app;
+    }
+
+    fn drag_is_from_this_app(&self) -> bool {
+        self.slot().drag_from_this_app
+    }
+
     /// Forgets the pending drop.
     pub fn clear(&self) {
         self.slot().pending = None;
@@ -82,8 +95,8 @@ pub struct DropNotice {
     y: f64,
 }
 
-/// Keeps the files of a drop and says what to tell the UI; `None` for a drop without files, which
-/// changes nothing. Only absolute paths count as files: Linux passes a dropped link that names no
+/// Keeps the files of a drop and says what to tell the UI; `None` for a drop without files, or of
+/// a drag this app started itself, which changes nothing. Only absolute paths count as files: Linux passes a dropped link that names no
 /// file on as a relative "path".
 fn receive(
     slot: &DropSlot,
@@ -93,6 +106,9 @@ fn receive(
     windows: bool,
     now: Instant,
 ) -> Option<DropNotice> {
+    if slot.drag_is_from_this_app() {
+        return None;
+    }
     let files: Vec<PathBuf> = paths
         .iter()
         .filter(|path| path.is_absolute())
@@ -224,6 +240,55 @@ mod tests {
         // a drop without files (a dragged text) is ignored and leaves the pending one
         assert!(receive(&slot, &[], (0.0, 0.0), 1.0, true, now).is_none());
         assert_eq!(slot.take(notice.id, now), Some(dropped.to_vec()));
+    }
+
+    /// A page script can put a `file:` address on a drag it starts itself, and Linux hands that
+    /// over like a file from the file manager (seen with WebKitGTK 2.50.4).
+    #[test]
+    fn a_drop_of_a_drag_the_app_started_is_ignored() {
+        let slot = DropSlot::default();
+        let now = Instant::now();
+        let (theirs, own) = ([absolute("a")], [absolute("etc/secret")]);
+        slot.note_drag_source(false);
+        let notice = receive(&slot, &theirs, (0.0, 0.0), 1.0, false, now).unwrap();
+        slot.note_drag_source(true);
+        assert!(receive(&slot, &own, (0.0, 0.0), 1.0, false, now).is_none());
+        // the drop from outside stays the pending one
+        assert_eq!(slot.take(notice.id, now), Some(theirs.to_vec()));
+        // and the next drag from outside counts again
+        slot.note_drag_source(false);
+        assert!(receive(&slot, &theirs, (0.0, 0.0), 1.0, false, now).is_some());
+    }
+
+    /// No test has a real web view, so that Linux is asked about every drag is pinned, line by
+    /// line: a comment or an inverted answer does not pass.
+    #[test]
+    fn the_app_asks_linux_where_a_drag_began() {
+        let lib = include_str!("lib.rs");
+        let (_, setup) = lib.split_once(".setup(").unwrap();
+        let (setup, _) = setup.split_once(".on_page_load(").unwrap();
+        let has = |text: &str, line: &str| text.lines().any(|at| at.trim() == line);
+        assert!(has(setup, "drag_origin::watch_main_window(app.handle());"));
+
+        let source = include_str!("drag_origin.rs");
+        for line in [
+            // refused until a drag has been asked about
+            ".note_drag_source(true);",
+            ".note_drag_source(from_this_app);",
+            "webview.connect_drag_data_received(move |_, context, _, _, _, _, _| {",
+            "let from_this_app = context.drag_get_source_widget().is_some();",
+            "asked(from_this_app);",
+            // the drag that is dropped, asked again right before the drop; this may only refuse
+            "webview.connect_drag_leave(move |_, context, _| {",
+            "if context.drag_get_source_widget().is_some() {",
+            "note(true);",
+        ] {
+            assert!(has(source, line), "{line}");
+        }
+        assert!(!source.contains("note(false)"));
+        // refused also when there is no window to watch
+        let refused = source.find(".note_drag_source(true);").unwrap();
+        assert!(refused < source.find("get_webview_window(\"main\")").unwrap());
     }
 
     /// A real drop and a real page load cannot be made here, so the wiring is pinned.

@@ -1,5 +1,5 @@
 import { flushSync, mount, tick, unmount } from "svelte";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { FilesStore } from "../files.svelte";
 import { mockApi, remoteEntry, remoteListing, transferJob } from "../testing";
 import type { TransferJob } from "../types";
@@ -7,8 +7,16 @@ import FilePanel from "./FilePanel.svelte";
 import OverwriteDialog from "./OverwriteDialog.svelte";
 
 let mounted: ReturnType<typeof mount>[] = [];
+/** The time the dialog sees, in milliseconds. */
+let now = 0;
+
+beforeEach(() => {
+  now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+});
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const component of mounted) unmount(component);
   mounted = [];
   document.body.innerHTML = "";
@@ -38,11 +46,17 @@ async function setup() {
     }),
   );
   await settle();
-  const job = async (id: number, partial: Partial<TransferJob> = {}, tabId = "t") => {
+  /** A job event the user has not had time to react to. */
+  const sudden = async (id: number, partial: Partial<TransferJob> = {}, tabId = "t") => {
     files.job(tabId, transferJob(id, partial));
     await settle();
   };
-  return { ...mock, files, job };
+  /** A job event, and then the second the user takes to look. */
+  const job: typeof sudden = async (...event) => {
+    await sudden(...event);
+    now += 1000;
+  };
+  return { ...mock, files, job, sudden };
 }
 
 const ask = (id: number, name = "report.pdf", linkTarget = false) =>
@@ -218,6 +232,156 @@ describe("OverwriteDialog and the keyboard", () => {
     expect(document.activeElement).toBe(button("Replace"));
     press({ key: "Tab", shiftKey: true });
     expect(document.activeElement).toBe(button("Cancel transfer"));
+  });
+
+  test("keys typed for the shell as the question appears answer nothing", async () => {
+    const s = await setup();
+    terminal();
+    await s.sudden(1, ask(1));
+    // "complete, complete, ls, run": two Tabs would reach "Replace all"
+    for (const key of ["Tab", "Tab", "l", "s", " ", "Tab", "Tab", "Enter"]) {
+      now += 300;
+      expect(press({ key }).defaultPrevented, key).toBe(true);
+    }
+    expect(document.activeElement).toBe(dialog());
+    // a button that has the focus all the same is not pressed either (Space, Enter)
+    await click(button("Replace all"));
+    expect(s.calls.sftpAnswer).toEqual([]);
+
+    // after a pause the keys count again
+    now += 700;
+    press({ key: "Tab" });
+    expect(document.activeElement).toBe(button("Skip"));
+    expect(press({ key: "Enter" }).defaultPrevented).toBe(false);
+    await click(button("Skip"));
+    expect(s.calls.sftpAnswer).toEqual([["sid-t", 1, 1, "skip"]]);
+  });
+
+  test("a click that was already on its way answers nothing", async () => {
+    const s = await setup();
+    grid().focus();
+    await s.sudden(1, ask(1));
+    now += 400;
+    await click(button("Replace"), { detail: 1 });
+    expect(s.calls.sftpAnswer).toEqual([]);
+    now += 400;
+    await click(button("Replace"), { detail: 1 });
+    expect(s.calls.sftpAnswer).toEqual([["sid-t", 1, 1, "replace"]]);
+  });
+
+  test("answers from the file panel by keyboard at once", async () => {
+    const s = await setup();
+    grid().focus();
+    await s.sudden(1, ask(1));
+    // the focus is on Skip: Enter presses it (a click without a pointer)
+    expect(press({ key: "Enter" }).defaultPrevented).toBe(false);
+    await click(button("Skip"));
+    expect(s.calls.sftpAnswer).toEqual([["sid-t", 1, 1, "skip"]]);
+  });
+
+  /** A press of the pointer; false when the dialog stopped it (it then moves no focus). */
+  const pressDown = (el: Element) =>
+    el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+
+  test("a click that is too early does not leave the focus on its answer", async () => {
+    const s = await setup();
+    terminal();
+    await s.sudden(1, ask(1));
+    // a browser moves the focus with the press; a later Enter would press what has it
+    expect(pressDown(button("Replace all"))).toBe(false);
+    now += 1000;
+    // pressed too early, released late: still not an answer
+    await click(button("Replace all"), { detail: 1 });
+    expect(s.calls.sftpAnswer).toEqual([]);
+    expect(pressDown(button("Replace all"))).toBe(true);
+    await click(button("Replace all"), { detail: 1 });
+    expect(s.calls.sftpAnswer).toEqual([["sid-t", 1, 1, "replaceAll"]]);
+  });
+
+  test("from the file panel only Skip can be taken at once", async () => {
+    const s = await setup();
+    grid().focus();
+    await s.sudden(1, ask(1));
+    // a Tab that was meant for the panel does not move on to "Replace all"
+    expect(press({ key: "Tab" }).defaultPrevented).toBe(true);
+    expect(press({ key: "Tab", shiftKey: true }).defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(button("Skip"));
+    await click(button("Replace all"));
+    await click(button("Replace"));
+    expect(s.calls.sftpAnswer).toEqual([]);
+  });
+
+  test("a question that takes the place of another waits again", async () => {
+    const s = await setup();
+    grid().focus();
+    await s.job(1, ask(1, "theirs.txt"), "u");
+    await s.job(1, ask(1, "mine.txt"), "t");
+    button("Replace all").focus();
+    // the first one's connection ends, and the second moves up under the pointer
+    s.files.state("u", "disconnected");
+    await settle();
+    expect(heading()).toBe("“mine.txt” already exists.");
+    expect(pressDown(button("Replace all"))).toBe(false);
+    await click(button("Replace all"), { detail: 1 });
+    await click(button("Replace"), { detail: 1 });
+    expect(s.calls.sftpAnswer).toEqual([]);
+    now += 1000;
+    pressDown(button("Replace"));
+    await click(button("Replace"), { detail: 1 });
+    expect(s.calls.sftpAnswer).toEqual([["sid-t", 1, 1, "replace"]]);
+  });
+
+  test("a key held across the question starts the pause again with every repeat", async () => {
+    const s = await setup();
+    terminal();
+    await s.sudden(1, ask(1));
+    for (let held = 0; held < 12; held++) {
+      now += 100;
+      expect(press({ key: "Enter", repeat: true }).defaultPrevented).toBe(true);
+    }
+    now += 100;
+    expect(press({ key: "Tab" }).defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(dialog());
+  });
+
+  test("Skip by key at once is only for the panel that was asked at first", async () => {
+    const s = await setup();
+    grid().focus();
+    await s.job(1, ask(1, "mine.txt"), "t");
+    await s.job(1, ask(1, "theirs.txt"), "u");
+    expect(document.activeElement).toBe(button("Skip"));
+    // the first one's connection ends: another tab's question moves up
+    s.files.state("t", "disconnected");
+    await settle();
+    expect(heading()).toBe("“theirs.txt” already exists.");
+    expect(press({ key: "Enter" }).defaultPrevented).toBe(true);
+    await click(button("Skip"));
+    expect(s.calls.sftpAnswer).toEqual([]);
+  });
+
+  test("a press that began on another question is not an answer", async () => {
+    const s = await setup();
+    grid().focus();
+    await s.job(1, ask(1, "theirs.txt"), "u");
+    await s.job(1, ask(1, "mine.txt"), "t");
+    pressDown(button("Replace all"));
+    s.files.state("u", "disconnected");
+    await settle();
+    now += 1000;
+    // the button was held all along, and is let go over the new question
+    await click(button("Replace all"), { detail: 1 });
+    expect(s.calls.sftpAnswer).toEqual([]);
+    pressDown(button("Replace all"));
+    await click(button("Replace all"), { detail: 1 });
+    expect(s.calls.sftpAnswer).toEqual([["sid-t", 1, 1, "replaceAll"]]);
+  });
+
+  test("a held space answers nothing", async () => {
+    const s = await setup();
+    grid().focus();
+    await s.job(1, ask(1));
+    expect(press({ key: " ", repeat: true }).defaultPrevented).toBe(true);
+    expect(press({ key: " " }).defaultPrevented).toBe(false);
   });
 
   test("ignores Escape and a held Enter", async () => {

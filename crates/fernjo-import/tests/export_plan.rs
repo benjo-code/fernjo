@@ -552,6 +552,106 @@ fn an_unnamed_fixed_resolution_is_written_as_fit_and_reported_on_its_setter() {
     );
 }
 
+/// A folder that is handed to someone must not carry a password from above that nothing in it
+/// connects with.
+#[test]
+fn a_chosen_folder_gets_no_inherited_credential_that_nothing_in_it_uses() {
+    let (admin, own) = (id(), id());
+    let overridden = vec![
+        ssh("c", cred(own)),
+        folder("sub", cred(own), vec![ssh("d", none())]),
+        folder("empty sub", none(), vec![]),
+    ];
+    for children in [overridden, vec![]] {
+        let used = children.len();
+        let chosen = folder("customer", none(), children);
+        let chosen_id = chosen.id;
+        let tree = Tree::from_children(vec![folder("admins", cred(admin), vec![chosen])]);
+
+        let referenced = referenced_credentials(&tree, Some(chosen_id)).unwrap();
+        assert!(!referenced.contains(&admin), "{used}: {referenced:?}");
+        let creds = vault([
+            (admin, password_entry(Some("admin"), Some("CORP"), SENTINEL)),
+            (own, password_entry(None, None, "own-pw")),
+        ]);
+        let p = plan(&tree, Some(chosen_id), Some(&creds)).unwrap();
+        let top = &p.nodes[0];
+        assert_eq!(password(top), None, "{used}");
+        assert_eq!(
+            (top.username.as_str(), top.domain.as_str()),
+            ("", ""),
+            "{used}"
+        );
+        assert!(
+            !format!("{:?}", p.report).contains("admin"),
+            "{used}: {:?}",
+            p.report
+        );
+    }
+
+    // one connection below that inherits it, however deep and between whatever else: it is in
+    // effect, so it is written
+    let deep = folder(
+        "a",
+        none(),
+        vec![
+            folder("empty", none(), vec![]),
+            folder("b", none(), vec![ssh("c", none())]),
+            folder("own", cred(own), vec![ssh("d", none())]),
+        ],
+    );
+    let chosen = folder("customer", none(), vec![ssh("own", cred(own)), deep]);
+    let chosen_id = chosen.id;
+    let tree = Tree::from_children(vec![folder("admins", cred(admin), vec![chosen])]);
+    assert!(
+        referenced_credentials(&tree, Some(chosen_id))
+            .unwrap()
+            .contains(&admin)
+    );
+}
+
+/// A credential set on the chosen folder itself is part of what is exported, used or not.
+#[test]
+fn a_chosen_folder_keeps_its_own_credential() {
+    let (admin, own) = (id(), id());
+    let chosen = folder("customer", cred(own), vec![]);
+    let chosen_id = chosen.id;
+    let tree = Tree::from_children(vec![folder("admins", cred(admin), vec![chosen])]);
+    assert_eq!(
+        referenced_credentials(&tree, Some(chosen_id)).unwrap(),
+        [own]
+    );
+    let creds = vault([(own, password_entry(None, None, "own-pw"))]);
+    let p = plan(&tree, Some(chosen_id), Some(&creds)).unwrap();
+    assert_eq!(password(&p.nodes[0]), Some("own-pw"));
+}
+
+/// fernjo takes nothing from a private-key entry for RDP, so its user name goes along only when
+/// an SSH connection below inherits it.
+#[test]
+fn a_chosen_folder_gets_no_name_from_an_inherited_key_that_no_ssh_connection_takes() {
+    let admin = id();
+    let below = |extra: Vec<Node>| {
+        let mut children = vec![folder("sub", none(), vec![rdp("r", none())])];
+        children.extend(extra);
+        let chosen = folder("customer", none(), children);
+        let chosen_id = chosen.id;
+        let tree = Tree::from_children(vec![folder("admins", cred(admin), vec![chosen])]);
+        let creds = vault([(admin, key_entry(Some("root-admin")))]);
+        plan(&tree, Some(chosen_id), Some(&creds)).unwrap()
+    };
+
+    let p = below(vec![]);
+    let top = &p.nodes[0];
+    assert_eq!(top.username, "");
+    assert_eq!(top.children[0].username, "");
+    assert_eq!(top.children[0].children[0].username, "");
+
+    let p = below(vec![ssh("s", none())]);
+    assert_eq!(p.nodes[0].username, "root-admin");
+    assert_eq!(p.nodes[0].children[1].username, "root-admin");
+}
+
 #[test]
 fn a_chosen_folder_gets_what_it_inherited_from_above() {
     let (outer, inner, elsewhere) = (id(), id(), id());

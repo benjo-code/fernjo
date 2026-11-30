@@ -95,6 +95,17 @@ fn assert_line(outcome: &Outcome, words: &[&str]) {
     }
 }
 
+/// A line that says all of `words`, then one that names `target`, replaced through a link.
+fn assert_line_and_replaced(outcome: &Outcome, words: &[&str], target: &str) {
+    let lines = &outcome.report.lines;
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for word in words {
+        assert!(lines[0].contains(word), "no {word:?} in {lines:?}");
+    }
+    let replaced = format!("\"{target}\", which a link points to, was replaced");
+    assert!(lines[1].contains(&replaced), "no {replaced} in {lines:?}");
+}
+
 /// Waits for what a task of its own does on the server.
 async fn eventually(what: &str, done: impl Fn() -> bool) {
     timeout(Duration::from_secs(20), async {
@@ -263,17 +274,64 @@ async fn existing_files_ask_and_keep_their_permissions() {
 }
 
 #[tokio::test]
-async fn all_permission_bits_are_set_exactly() {
+async fn the_permission_bits_of_the_old_file_are_set_exactly() {
     let dir = local(&[("tool", b"new")]);
-    let fake = server().file("/up/tool", "old").mode("/up/tool", 0o6751);
+    let fake = server().file("/up/tool", "old").mode("/up/tool", 0o751);
     let (client, control) = start(fake, short()).await;
     let hooks = Hooks::new().answers([Overwrite::Replace]);
 
     let outcome = run(&client, &under(&dir, &["tool"]), &hooks).await;
 
     assert_clean(&outcome);
-    assert_eq!(control.mode("/up/tool"), Some(0o6751));
+    assert_eq!(control.mode("/up/tool"), Some(0o751));
     assert!(control.changes().iter().any(|c| c.starts_with("fsetstat")));
+}
+
+/// The new file belongs to whoever uploads it: setuid or setgid taken from the old one would let
+/// whoever made that one run the new content with the uploader's rights.
+#[tokio::test]
+async fn setuid_setgid_and_sticky_are_not_carried_to_the_new_file() {
+    for old in [0o4755, 0o2775, 0o1777, 0o6751] {
+        let dir = local(&[("tool", b"new")]);
+        let fake = server().file("/up/tool", "old").mode("/up/tool", old);
+        let (client, control) = start(fake, short()).await;
+        let hooks = Hooks::new().answers([Overwrite::Replace]);
+
+        let outcome = run(&client, &under(&dir, &["tool"]), &hooks).await;
+
+        assert_eq!(outcome.ending, Ending::Done);
+        assert_eq!(control.mode("/up/tool"), Some(old & 0o777), "{old:o}");
+        assert_line(&outcome, &["tool", "setuid, setgid", "were not set"]);
+    }
+}
+
+/// One line says it for all of them: a report keeps only its first 100 lines, and a line per file
+/// would push out what failed.
+#[tokio::test]
+async fn dropped_bits_crowd_out_no_failure() {
+    let names: Vec<String> = (0..105).map(|at| format!("shared/{at:03}")).collect();
+    let mut files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"new"[..])).collect();
+    // walked last: a folder is in the way of this file
+    files.push(("zz", b"new"));
+    let dir = local(&files);
+    let mut fake = server().dir("/up/zz");
+    for name in &names {
+        fake = fake
+            .file(format!("/up/{name}"), "old")
+            .mode(format!("/up/{name}"), 0o2664);
+    }
+    let (client, _control) = start(fake, short()).await;
+    let hooks = Hooks::new().answers([Overwrite::ReplaceAll]);
+
+    let outcome = run(&client, &under(&dir, &["shared", "zz"]), &hooks).await;
+
+    assert_eq!(outcome.ending, Ending::Done);
+    let lines = &outcome.report.lines;
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].contains("zz"), "{lines:?}");
+    assert!(lines[1].contains("105 files"), "{lines:?}");
+    assert!(lines[1].contains("000"), "{lines:?}");
+    assert!(lines[1].contains("were not set"), "{lines:?}");
 }
 
 #[tokio::test]
@@ -293,10 +351,10 @@ async fn a_replacement_is_private_while_it_is_written() {
 
         let outcome = run(&client, &under(&dir, &["tool"]), &hooks).await;
 
-        assert_clean(&outcome);
+        assert_eq!(outcome.ending, Ending::Done);
         assert_eq!(control.asked_modes(), [Some(old & 0o700)], "{old:o}");
         assert_eq!(during.get(), Some(&(old & 0o700)), "{old:o}");
-        assert_eq!(control.mode("/up/tool"), Some(old), "{old:o}");
+        assert_eq!(control.mode("/up/tool"), Some(old & 0o777), "{old:o}");
     }
     // A new file is left to the server.
     let dir = local(&[("new", b"new")]);
@@ -375,7 +433,12 @@ async fn a_link_to_a_file_replaces_its_target() {
 
     let outcome = run(&client, &under(&dir, &["name"]), &hooks).await;
 
-    assert_clean(&outcome);
+    assert_eq!(outcome.ending, Ending::Done);
+    // The report names the file that was replaced: the question named only the link.
+    assert_line(
+        &outcome,
+        &["name: ", "\"/data/target\"", "a link", "was replaced"],
+    );
     assert_eq!(hooks.questions(), [("name".to_owned(), true)]);
     assert_eq!(text(&control, "/data/target"), "new");
     assert_eq!(control.mode("/data/target"), Some(0o640));
@@ -400,6 +463,35 @@ async fn a_link_to_a_file_replaces_its_target() {
     assert_line(&outcome, &["Skipped"]);
     assert_eq!(text(&control, "/data/target"), "old");
     assert!(control.changes().is_empty());
+}
+
+#[tokio::test]
+async fn replacements_through_links_are_all_named_and_crowd_out_no_failure() {
+    let names: Vec<String> = (0..101).map(|at| format!("shared/{at:03}")).collect();
+    let mut files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"new"[..])).collect();
+    // walked last: a folder is in the way of this file
+    files.push(("zz", b"new"));
+    let dir = local(&files);
+    let mut fake = server().dir("/up/zz");
+    for name in &names {
+        fake = fake
+            .file(format!("/data/{name}"), "old")
+            .link(format!("/up/{name}"), format!("/data/{name}"));
+    }
+    let (client, _control) = start(fake, short()).await;
+    let hooks = Hooks::new().answers([Overwrite::ReplaceAll]);
+
+    let outcome = run(&client, &under(&dir, &["shared", "zz"]), &hooks).await;
+
+    assert_eq!(outcome.ending, Ending::Done);
+    let lines = &outcome.report.lines;
+    assert_eq!(lines.len(), 100, "{lines:?}");
+    assert!(lines[0].contains("a folder is in the way"), "{lines:?}");
+    for (at, line) in lines.iter().enumerate().skip(1) {
+        let target = format!("\"/data/shared/{:03}\"", at - 1);
+        assert!(line.contains(&target), "no {target} in {line}");
+    }
+    assert_eq!(outcome.report.more, 2);
 }
 
 #[tokio::test]
@@ -593,7 +685,7 @@ async fn a_refused_step_keeps_the_original() {
         let dir = local(&[("file", b"new")]);
         let fake = server()
             .file("/up/file", "old")
-            .mode("/up/file", 0o600)
+            .mode("/up/file", 0o4600)
             .behaviour(behaviour.clone());
         let (client, control) = start(fake, short()).await;
         let hooks = Hooks::new().answers([Overwrite::Replace]);
@@ -604,7 +696,7 @@ async fn a_refused_step_keeps_the_original() {
         assert_line(&outcome, &["file", why]);
         assert_eq!(uploaded(&control), ["file"], "{behaviour:?}");
         assert_eq!(text(&control, "/up/file"), "old", "{behaviour:?}");
-        assert_eq!(control.mode("/up/file"), Some(0o600));
+        assert_eq!(control.mode("/up/file"), Some(0o4600));
         assert_eq!(control.open_handles(), 0, "{behaviour:?}");
     }
 }
@@ -767,7 +859,11 @@ async fn a_link_never_leads_to_a_file_the_job_uploaded() {
     assert_eq!(outcome.ending, Ending::Done);
     assert_eq!(text(&control, "/data/shared"), "one");
     assert_eq!(text(&control, "/up/two (2)"), "two");
-    assert_line(&outcome, &["two (2)", "this job already wrote"]);
+    assert_line_and_replaced(
+        &outcome,
+        &["two (2)", "this job already wrote"],
+        "/data/shared",
+    );
 
     // The same through a target folder that is reached by a link: "/up" is "/real".
     let fake = Fake::new()
@@ -802,7 +898,8 @@ async fn a_file_replaced_through_a_link_is_not_replaced_again_under_its_own_name
 
         let outcome = run(&client, &under(&dir, &["a", "z"]), &hooks).await;
 
-        assert_line(&outcome, &["z (2)", "this job already wrote"]);
+        let target = format!("{folder}/z");
+        assert_line_and_replaced(&outcome, &["z (2)", "this job already wrote"], &target);
         assert_eq!(text(&control, &format!("{folder}/z")), "through the link");
         assert_eq!(text(&control, &format!("{folder}/z (2)")), "by name");
         assert_eq!(hooks.questions(), [("a".to_owned(), true)]);
@@ -823,7 +920,11 @@ async fn two_links_to_names_that_differ_in_case_are_taken_for_one_file() {
 
     let outcome = run(&client, &under(&dir, &["one", "two"]), &hooks).await;
 
-    assert_line(&outcome, &["two (2)", "this job already wrote"]);
+    assert_line_and_replaced(
+        &outcome,
+        &["two (2)", "this job already wrote"],
+        "/data/File",
+    );
     assert_eq!(text(&control, "/data/File"), "one");
     assert_eq!(text(&control, "/data/file"), "lower");
     assert_eq!(text(&control, "/up/two (2)"), "two");
@@ -904,7 +1005,7 @@ async fn a_file_that_changes_during_the_upload_is_asked_about_again() {
         Hooks::new().answers([Overwrite::Replace, Overwrite::Skip]),
         |control| control.put_file("/up/file", b"changed meanwhile"),
     );
-    let fake = server().file("/up/file", "old");
+    let fake = server().file("/up/file", "old").mode("/up/file", 0o4755);
     let (client, control) = start_seen(fake, &seen).await;
 
     let outcome = run(&client, &under(&dir, &["file"]), &hooks).await;
@@ -1403,6 +1504,29 @@ async fn a_local_folder_that_cannot_be_read_is_left_out() {
     mode(0o700);
     assert_line(&outcome, &["locked", "could not be read"]);
     assert_eq!(uploaded(&control), ["d", "d/open"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_entry_that_cannot_be_asked_about_does_not_fail_its_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = local(&[("d/names-only/file", b"hidden"), ("d/open", b"open")]);
+    let folder = dir.path().join("d/names-only");
+    let mode = |bits| fs::set_permissions(&folder, fs::Permissions::from_mode(bits)).unwrap();
+    // Its names can be read, nothing about them.
+    mode(0o400);
+    // Permissions do not hold back the superuser.
+    if fs::metadata(folder.join("file")).is_ok() {
+        mode(0o700);
+        return;
+    }
+    let (client, control) = start(server(), short()).await;
+
+    let outcome = run(&client, &under(&dir, &["d"]), &Hooks::new()).await;
+
+    mode(0o700);
+    assert_line(&outcome, &["names-only", "\"file\"", "could not be read"]);
+    assert_eq!(uploaded(&control), ["d", "d/names-only", "d/open"]);
 }
 
 #[tokio::test]

@@ -30,6 +30,35 @@ export function violations(css: string): string[] {
   return banned.filter(([, re]) => re.test(css)).map(([name]) => name);
 }
 
+/** The declarations of the rules for exactly `selector` in a component's style blocks. */
+function rule(component: string, selector: string): string {
+  const css = styleBlocks(sources[`/src/lib/components/${component}.svelte`]!).join("\n");
+  return [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .filter((m) => m[1]!.trim() === selector)
+    .map((m) => m[2]!)
+    .join("");
+}
+
+describe("names from a server", () => {
+  test("show_their_spaces_as_they_are", () => {
+    expect(rule("FileList", ".name")).toContain("white-space: pre;");
+    for (const component of ["ConfirmDialog", "NameDialog", "OverwriteDialog"]) {
+      expect(rule(component, ".title"), component).toContain("white-space: pre-wrap;");
+    }
+  });
+
+  test("however_long_leave_the_buttons_of_a_dialog_in_the_window", () => {
+    for (const component of ["ConfirmDialog", "NameDialog"]) {
+      const title = rule(component, ".title");
+      expect(title, component).toContain("max-height: 40vh;");
+      expect(title, component).toContain("overflow-y: auto;");
+      const dialog = rule(component, ".dialog");
+      expect(dialog, component).toContain("max-height: calc(100vh - var(--space-6));");
+      expect(dialog, component).toContain("overflow-y: auto;");
+    }
+  });
+});
+
 describe("component CSS", () => {
   test("the_guard_detects_each_banned_construct", () => {
     expect(violations("a { color: oklch(1 0 0) }")).toEqual(["oklch("]);

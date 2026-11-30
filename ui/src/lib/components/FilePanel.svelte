@@ -177,6 +177,24 @@
     }
   }
 
+  // A long path is cut at its start: the path bar stays scrolled to its end, where the folder
+  // that is shown is, also when the panel changes its width.
+  let pathBar = $state<HTMLElement>();
+  $effect(() => {
+    const bar = pathBar;
+    void listing?.path;
+    if (!bar) return;
+    const toEnd = () => {
+      bar.scrollLeft = bar.scrollWidth;
+    };
+    toEnd();
+    // a test environment without a ResizeObserver
+    if (typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(toEnd);
+    watch.observe(bar);
+    return () => watch.disconnect();
+  });
+
   let panel = $state<HTMLElement>();
 
   /**
@@ -237,7 +255,7 @@
         onblur={() => (typed = null)}
       />
     {:else if ready}
-      <nav class="path" aria-label="Folder">
+      <nav bind:this={pathBar} class="path" aria-label="Folder">
         {#each listing!.crumbs as crumb, index (index)}
           {@const last = index === listing!.crumbs.length - 1}
           {#if index > 1}<span class="slash" aria-hidden="true">/</span>{/if}
@@ -401,7 +419,8 @@
     padding: 0;
   }
 
-  /* a long path is cut at its start end by end: every step may shrink, the folder shown least */
+  /* every step of a long path may shrink, the folder shown not; what still does not fit is
+     scrolled out of sight at the start */
   .path {
     display: flex;
     flex: 1 1 0;

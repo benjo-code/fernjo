@@ -20,6 +20,19 @@
 
   const uid = $props.id();
 
+  /** How long what was under way when the question came is given to pass, in milliseconds. */
+  const QUIET_MS = 700;
+  /** Until then nothing answers (`performance.now()` time), and each key starts the pause again.
+   * The one exception is a key on Skip for a user who was at the asking panel. */
+  let quietUntil = 0;
+  /** The user was not at the panel when the question came, or it took another's place: not even
+   * that key counts. */
+  let holdKeys = false;
+  /** The pointer went down within the pause: the click that follows is not an answer. */
+  let pressedEarly = false;
+  /** The question under the pointer when it went down; its release answers no other. */
+  let pressedOn: string | null = null;
+
   let dialog = $state<HTMLElement>();
   /** Where the focus was before the dialog came. */
   let opener: HTMLElement | null = null;
@@ -46,7 +59,11 @@
     if (!root || !key) return;
     untrack(() => {
       const active = document.activeElement;
+      // also for a question that takes the place of another, perhaps under the pointer
+      quietUntil = performance.now() + QUIET_MS;
       if (root.contains(active)) {
+        // the user was never asked about this one
+        holdKeys = true;
         if (active !== root) skipButton()?.focus();
         return;
       }
@@ -54,24 +71,44 @@
       const atPanel =
         panel?.getAttribute("data-files-panel") === asked!.tabId &&
         !opener!.matches("input, textarea");
+      holdKeys = !atPanel;
       (atPanel ? skipButton() : root)?.focus();
     });
   });
 
   function answer(e: MouseEvent, chosen: OverwriteAnswer) {
-    // the second click of a double click would answer a question that only just appeared
-    if (e.detail > 1 || !asked) return;
+    // the second click of a double click would answer a question that only just appeared, and so
+    // would a click or a key that was on its way before (`detail` 0: a click made by a key)
+    const byKeyOnSkip = e.detail === 0 && chosen === "skip" && !holdKeys;
+    const early = performance.now() < quietUntil && !byKeyOnSkip;
+    const stray = e.detail > 0 && (pressedEarly || (pressedOn !== null && pressedOn !== key));
+    if (e.detail > 1 || early || stray || !asked) return;
     void files.answer(asked.tabId, asked.job, asked.question.id, chosen);
   }
 
+  function onbuttondown(e: MouseEvent) {
+    pressedEarly = performance.now() < quietUntil;
+    pressedOn = key;
+    // the press would move the focus there, and the next Enter would take that answer
+    if (pressedEarly) e.preventDefault();
+  }
+
   function onkeydown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
+    const takes = e.key === "Enter" || e.key === " ";
+    const onSkip = takes && !holdKeys && e.target === skipButton();
+    if (performance.now() < quietUntil && !onSkip) {
+      // typed for what was there before ("Tab, Tab" for completion would reach "Replace all"),
+      // also a key held since then
+      e.preventDefault();
+      e.stopPropagation();
+      quietUntil = performance.now() + QUIET_MS;
+    } else if (takes && e.repeat) {
+      // a held Enter or space must not answer one question after the other
+      e.preventDefault();
+    } else if (e.key === "Escape") {
       // vim and friends use it all the time: it must not decide anything about a transfer
       e.preventDefault();
       e.stopPropagation();
-    } else if (e.key === "Enter" && e.repeat) {
-      // a held Enter must not answer one question after the other
-      e.preventDefault();
     } else if (e.key === "Tab") {
       // keep the focus inside; from the dialog itself, Tab reaches Skip first
       e.preventDefault();
@@ -110,7 +147,13 @@
       <p class="detail" id="{uid}-detail">{titleOf(asked.tabId)} · {asked.label}</p>
       <div class="answers">
         {#each ANSWERS as [chosen, label] (chosen)}
-          <button type="button" class="btn" data-answer={chosen} onclick={(e) => answer(e, chosen)}>
+          <button
+            type="button"
+            class="btn"
+            data-answer={chosen}
+            onmousedown={onbuttondown}
+            onclick={(e) => answer(e, chosen)}
+          >
             {label}
           </button>
         {/each}
@@ -149,6 +192,7 @@
     font-size: var(--text-md);
     font-weight: var(--weight-strong);
     overflow-wrap: anywhere;
+    white-space: pre-wrap;
   }
 
   .detail {

@@ -154,7 +154,7 @@ fn error(code: &str, message: impl Into<String>) -> CommandError {
 }
 
 fn not_found() -> CommandError {
-    error("not_found", "there is no such session")
+    error("not_found", "There is no such session.")
 }
 
 /// The refusal of the file commands, which the panel shows as it is.
@@ -1053,6 +1053,11 @@ impl SessionManager {
         } else {
             Err(no_shell())
         }
+    }
+
+    /// What session `id` connects to.
+    pub(crate) fn target(&self, id: &str) -> Option<Target> {
+        Some(self.entry(id).ok()?.target.clone())
     }
 
     /// The file panel of a session, connected or not: its jobs stay listed after a disconnect.
