@@ -4,6 +4,7 @@ mod clipboard;
 mod commands;
 mod connect_plan;
 mod data_folder;
+mod drag_origin;
 mod file_drop;
 mod idle_lock;
 mod import_commands;
@@ -71,6 +72,8 @@ pub fn run() {
             sync_runner::spawn_triggers(app.handle());
             updater::spawn(app.handle().clone());
             idle_lock::spawn(app.handle().clone());
+            // Linux: a drop of a drag the page started itself does not count
+            drag_origin::watch_main_window(app.handle());
             Ok(())
         })
         // A reload or a crashed page leaves its sessions running without a UI (the page's
