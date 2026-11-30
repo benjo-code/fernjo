@@ -177,10 +177,7 @@ async fn requests_the_server_reads_too_slowly_do_not_pile_up() {
 fn honest_server() -> DuplexStream {
     let (near, mut far) = tokio::io::duplex(7);
     tokio::spawn(async move {
-        loop {
-            let Ok(len) = far.read_u32().await else {
-                break;
-            };
+        while let Ok(len) = far.read_u32().await {
             let mut request = vec![0; len as usize];
             if far.read_exact(&mut request).await.is_err() {
                 break;
