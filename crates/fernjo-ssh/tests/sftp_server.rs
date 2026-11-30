@@ -188,11 +188,11 @@ async fn a_cut_connection_loses_the_client() {
     };
     let (port, proxy) = proxy(server.addr.clone()).await;
     let (_session, rx, client) = open(&server, "127.0.0.1", port).await;
+    let ended = drain(rx);
     timeout(WAIT, client.home())
         .await
         .expect("home timed out")
         .unwrap();
-    let ended = drain(rx);
 
     proxy.abort();
     let error = timeout(WAIT, client.home())
