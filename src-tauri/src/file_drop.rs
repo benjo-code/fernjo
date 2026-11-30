@@ -1,5 +1,6 @@
-//! Files dropped on the window (M16). Rust keeps the paths; the UI learns only that something
-//! was dropped, how many items and where, and names the drop by its id.
+//! Files dropped on the window (M16). Rust keeps the paths; fernjo's event tells the UI only
+//! that something was dropped, how many items and where, and the UI names the drop by its id.
+//! (Tauri's own drag events also reach the page, with the paths; no command takes a path.)
 
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -259,17 +260,35 @@ mod tests {
         assert!(receive(&slot, &theirs, (0.0, 0.0), 1.0, false, now).is_some());
     }
 
-    /// No test has a real web view, so that Linux is asked about every drag is pinned.
+    /// No test has a real web view, so that Linux is asked about every drag is pinned, line by
+    /// line: a comment or an inverted answer does not pass.
     #[test]
     fn the_app_asks_linux_where_a_drag_began() {
         let lib = include_str!("lib.rs");
         let (_, setup) = lib.split_once(".setup(").unwrap();
         let (setup, _) = setup.split_once(".on_page_load(").unwrap();
-        assert!(setup.contains("drag_origin::watch_main_window(app.handle())"));
-        let watch = include_str!("drag_origin.rs");
-        assert!(watch.contains("connect_drag_data_received"));
-        assert!(watch.contains("context.drag_get_source_widget().is_some()"));
-        assert!(watch.contains(".note_drag_source(from_this_app)"));
+        let has = |text: &str, line: &str| text.lines().any(|at| at.trim() == line);
+        assert!(has(setup, "drag_origin::watch_main_window(app.handle());"));
+
+        let source = include_str!("drag_origin.rs");
+        for line in [
+            // refused until a drag has been asked about
+            ".note_drag_source(true);",
+            ".note_drag_source(from_this_app);",
+            "webview.connect_drag_data_received(move |_, context, _, _, _, _, _| {",
+            "let from_this_app = context.drag_get_source_widget().is_some();",
+            "asked(from_this_app);",
+            // the drag that is dropped, asked again right before the drop; this may only refuse
+            "webview.connect_drag_leave(move |_, context, _| {",
+            "if context.drag_get_source_widget().is_some() {",
+            "note(true);",
+        ] {
+            assert!(has(source, line), "{line}");
+        }
+        assert!(!source.contains("note(false)"));
+        // refused also when there is no window to watch
+        let refused = source.find(".note_drag_source(true);").unwrap();
+        assert!(refused < source.find("get_webview_window(\"main\")").unwrap());
     }
 
     /// A real drop and a real page load cannot be made here, so the wiring is pinned.

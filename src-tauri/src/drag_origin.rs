@@ -13,12 +13,12 @@ pub(crate) fn watch_main_window(app: &tauri::AppHandle) {
     {
         use tauri::Manager as _;
 
-        let Some(window) = app.get_webview_window("main") else {
-            return;
-        };
         app.state::<crate::AppState>()
             .file_drop
             .note_drag_source(true);
+        let Some(window) = app.get_webview_window("main") else {
+            return;
+        };
         let app = app.clone();
         // Should this fail, every drop stays refused.
         let _ = window.with_webview(move |webview| {
@@ -35,12 +35,24 @@ pub(crate) fn watch_main_window(app: &tauri::AppHandle) {
 
 /// Calls `note` with every piece of drag data `webview` receives, before the drop. Connected after
 /// the web view's own drop handling, so the drop follows both.
+///
+/// The data can be that of an earlier drag, answered late. So the drag that leaves, which GTK
+/// reports right before its drop, is asked once more when it is one of the app's own. That only
+/// ever refuses: under Wayland a second leave follows the drop.
 #[cfg(target_os = "linux")]
 fn watch(webview: &webkit2gtk::WebView, note: impl Fn(bool) + 'static) {
     use gtk::prelude::{DragContextExtManual as _, WidgetExt as _};
+    use std::rc::Rc;
 
+    let note = Rc::new(note);
+    let asked = note.clone();
     webview.connect_drag_data_received(move |_, context, _, _, _, _, _| {
         let from_this_app = context.drag_get_source_widget().is_some();
-        note(from_this_app);
+        asked(from_this_app);
+    });
+    webview.connect_drag_leave(move |_, context, _| {
+        if context.drag_get_source_widget().is_some() {
+            note(true);
+        }
     });
 }
