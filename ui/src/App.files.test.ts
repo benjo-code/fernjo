@@ -311,6 +311,23 @@ test("the_browsers_refresh_key_is_swallowed_everywhere", async () => {
   for (const el of [document.body, shell, desktop]) await swallowed(el, el.nodeName, keys);
 });
 
+/** The web view's own menu offers "Reload", which would end every session. */
+test("the_web_views_own_menu_opens_only_over_a_text_field", async () => {
+  await start();
+  const menuHeldBack = async (el: Element) => {
+    const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    el.dispatchEvent(event);
+    await settle();
+    return event.defaultPrevented;
+  };
+  const buttonByLabel = document.querySelector('button[aria-label="Settings"]')!;
+  for (const el of [document.body, document.querySelector("main")!, buttonByLabel]) {
+    expect(await menuHeldBack(el), el.nodeName).toBe(true);
+  }
+  const field = document.querySelector<HTMLInputElement>('input[type="text"], input:not([type])')!;
+  expect(await menuHeldBack(field)).toBe(false);
+});
+
 const COMMAND_R: KeyboardEventInit[] = [
   { key: "r", metaKey: true },
   { key: "R", metaKey: true, shiftKey: true },

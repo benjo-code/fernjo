@@ -18,6 +18,7 @@
   import { findNode } from "./lib/rows";
   import { SessionStore } from "./lib/sessions.svelte";
   import { isMac, isReloadKey, REFRESH_KEY, routeKey } from "./lib/shortcuts";
+  import { keepsNativeMenu } from "./lib/context-menu";
   import { tabToClose } from "./lib/tabs";
   import { TreeStore } from "./lib/store.svelte";
   import { SyncStore } from "./lib/sync.svelte";
@@ -291,6 +292,14 @@
   }
 
   /**
+   * The web view's page menu offers "Reload", so it is held back everywhere but where its menu
+   * has a use and no reload. Last in line: what has a menu of its own has held it back already.
+   */
+  function oncontextmenu(e: MouseEvent) {
+    if (!keepsNativeMenu(e)) e.preventDefault();
+  }
+
+  /**
    * Only the app chords are handled here: tab switching, full screen, closing, the files and the
    * filter. Copy, paste and search belong to the terminal controller, which leaves the app chords
    * unhandled so they get here. A remote desktop keeps every key except full screen and the tab
@@ -369,6 +378,7 @@
   onbeforeunload={endSessions}
   onkeydowncapture={onreloadkey}
   {onkeydown}
+  {oncontextmenu}
 />
 
 <div
