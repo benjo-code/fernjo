@@ -39,6 +39,8 @@ paths = [
   '''(^|/)crates/fernjo-import/tests/fixtures/default-key\.xml$''',
   '''(^|/)crates/fernjo-import/tests/fixtures/owner-confCons\.xml$''',
   '''(^|/)crates/fernjo-import/tests/fixtures/vectors\.json$''',
+  # made-up texts under made-up passwords, encrypted by mRemoteNG 1.76.20 itself
+  '''(^|/)crates/fernjo-import/tests/fixtures/mremoteng-1\.76\.20-vectors\.json$''',
 ]
 
 # localStorage key names of the UI (view state only, not secrets).
