@@ -4,6 +4,7 @@
 mod sftp_support;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use fernjo_ssh::sftp::{
@@ -183,6 +184,80 @@ async fn a_listing_that_follows_links_does_not_make_delete_follow_them() {
     done_without_report(&outcome);
     assert!(!control.exists("/d/tree"));
     assert_kept(&control);
+}
+
+/// A job that has `swap` done to the server by another program, as soon as the delete (not the
+/// walk before it) reaches the entry `name`.
+async fn delete_while_swapping(
+    fake: Fake,
+    name: &'static str,
+    swap: impl Fn(&Control) + Send + Sync + 'static,
+) -> (Outcome, Arc<Control>) {
+    let (client, control) = start(fake, short()).await;
+    let control = Arc::new(control);
+    let other = control.clone();
+    let done = AtomicBool::new(false);
+    let hooks = Hooks::new().on_progress(move |now| {
+        if now.files_total > 0 && now.current == name && !done.swap(true, Ordering::SeqCst) {
+            swap(&other);
+        }
+    });
+    let outcome = run(&client, &["/d/tree"], &hooks).await;
+    (outcome, control)
+}
+
+fn assert_says_swapped(outcome: &Outcome) {
+    let lines = &outcome.report.lines;
+    assert!(
+        lines.iter().any(|line| line.contains("took the place")),
+        "{lines:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_folder_swapped_for_a_link_after_the_walk_is_not_deleted_through() {
+    // the folder of the entry itself, and one further up
+    for (swapped, target) in [("/d/tree/sub/deeper", "/keep"), ("/d/tree/sub", "/keep/up")] {
+        let fake = Fake::new()
+            .file("/keep/x", b"kept".to_vec())
+            .file("/keep/up/deeper/x", b"kept".to_vec())
+            .file("/d/tree/sub/deeper/x", b"1".to_vec());
+        let (outcome, control) = delete_while_swapping(fake, "x", move |control| {
+            control.put_link(swapped, target);
+        })
+        .await;
+
+        assert_eq!(outcome.ending, Ending::Done);
+        assert!(control.exists("/keep/x"), "{swapped}");
+        assert!(control.exists("/keep/up/deeper/x"), "{swapped}");
+        assert_says_swapped(&outcome);
+        // nothing that holds what was left is removed
+        assert!(control.exists("/d/tree"), "{swapped}");
+    }
+}
+
+#[tokio::test]
+async fn a_folder_swapped_while_its_entries_go_costs_at_most_one_of_the_target() {
+    let names = ["a", "b", "c", "d", "e"];
+    let mut fake = Fake::new();
+    for name in names {
+        fake = fake
+            .file(format!("/keep/{name}"), b"kept".to_vec())
+            .file(format!("/d/tree/sub/{name}"), b"1".to_vec());
+    }
+    // removals go from the last name to the first: this is the second one
+    let (outcome, control) = delete_while_swapping(fake, "d", |control| {
+        control.put_link("/d/tree/sub", "/keep");
+    })
+    .await;
+
+    assert_eq!(outcome.ending, Ending::Done);
+    let kept = names
+        .iter()
+        .filter(|name| control.exists(format!("/keep/{name}")))
+        .count();
+    assert!(kept >= names.len() - 1, "{kept} of {} kept", names.len());
+    assert_says_swapped(&outcome);
 }
 
 #[tokio::test]
