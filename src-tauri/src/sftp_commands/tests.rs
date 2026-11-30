@@ -839,11 +839,7 @@ async fn a_file_dialog_says_what_it_does_and_names_the_server() {
 fn a_dialog_title_takes_the_connections_name_cut_to_one_short_line() {
     let dir = tempfile::tempdir().unwrap();
     let st = AppState::open(Some(dir.path().to_path_buf()));
-    let long = format!(
-        "web
-{}",
-        "x".repeat(200)
-    );
+    let long = format!("web\n{}", "x".repeat(200));
     let node = crate::commands::with_store(&st, |store| {
         Ok(store.create_connection(None, None, &long, fernjo_core::Protocol::Ssh, "h")?)
     })
