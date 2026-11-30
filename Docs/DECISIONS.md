@@ -15,6 +15,12 @@ Log of architecture and technology decisions. Newest entries on top.
 **Rejected alternatives:** <What else was considered and why not>
 -->
 
+## 2026-11-30 – M17: fixes from the v0.5.0 security review
+
+**Context:** The M17 reviews of `v0.4.0..HEAD` (findings from row 109 in `Docs/release-checklist.md`). This entry records the fixes that involve a decision; the table names the commit and test of each.
+**Decision:**
+- **Unsent requests are bounded (row 109).** `russh-sftp` queues requests without a bound and lets a reply complete a request that was never written, so replies alone are no back-pressure against a server that stops reading and guesses the request ids. `SftpClient` counts the bytes it queues, `Severable` subtracts what the pipe takes, and above 4 MiB (`MAX_UNSENT_BYTES`) the channel is closed as lost; a handle above 256 bytes (the protocol's limit) closes it too. The count is a lower bound of each packet, so an honest server never reaches it. Rejected: a rule that fails a reply whose request has not left (`russh-sftp` does not say when a request left); replacing the library's queue (a fork).
+
 ## 2026-11-30 – M17 threat model
 
 **Context:** M17 (`Docs/superpowers/specs/2026-11-30-m17-security-gate-v0.5.0-design.md`, section 1) reviews what changed since v0.4.0 before v0.5.0, which adds the mRemoteNG export (M15) and the SFTP file panel (M16). This entry adds to "M11 threat model" and "M14 threat model" what that version brings, and is the reviewers' frame. It describes the code at the start of M17 (`feature/m17-security-gate-v0.5.0`, before any M17 fix). **Open** marks a point with no protection or with one that no decision of the owner has accepted; nothing here is a review result or a fix. The webview configuration (CSP, capability) and the release workflow are unchanged since v0.4.0.
