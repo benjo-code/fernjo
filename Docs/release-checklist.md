@@ -1068,7 +1068,7 @@ Noted by the reviewers, not counted as findings: upload report lines carry the f
 
 Asked at the start of M17 (2026-11-30), so that a defect can still be fixed before the release. Not run yet.
 
-**Installers:** release dry run [46388758942](https://github.com/benjo-code/fernjo/actions/runs/46388758942) of commit `3fe260c`, kept until 2026-12-07 (download on the run page, or `gh run download 46388758942 -p 'installers-*'`). The files still carry the version number 0.4.0 but contain the file panel. They are unsigned, like a release.
+**Installers:** release dry run [46417903615](https://github.com/benjo-code/fernjo/actions/runs/46417903615) of commit `c2d5ccf`, which holds the fixes of rows 109 to 114, kept until 2026-12-07 (download on the run page, or `gh run download 46417903615 -p 'installers-*'`). It replaces the installers of run 46388758942 named earlier. The files still carry the version number 0.4.0. They are unsigned, like a release.
 
 **Start it with a scratch data folder.** Quit any running fernjo first (a second start only wakes the running one). Do not tick "Unlock automatically on this device" in this run (it would write a real keychain item).
 
@@ -1094,6 +1094,12 @@ Asked at the start of M17 (2026-11-30), so that a defect can still be fixed befo
 3. Cancel a large upload and a large download: no `.fernjo-part` stays on either side. Type in the terminal during a transfer. Close the tab with a running transfer (it asks), quit the app during one, disconnect the network during one (an error, no frozen panel).
 4. Drag a file and a folder from the file manager (Explorer, Finder, Dolphin or Files) onto the panel: they upload into the shown folder. Drop onto the terminal, the sidebar and just beside the panel: nothing happens. Drop position, which only this check can prove on macOS and Linux: drop close to each edge of the panel, inside and outside, also after resizing the panel and on a screen with another scale factor; on Windows also at 150 % display scale.
 5. The panel at 900x600 and 1280x800 in light and dark; a folder with several thousand entries scrolls and selects smoothly (measured in headless Chromium only). On macOS the delete key goes up in the list; Delete is in the context menu (or fn+Delete).
+
+With the fixes, also look at:
+
+- **Linux (step 4, the proof of row 110):** a file dragged from the file manager still uploads. The fix refuses drags that started in the app; if a drag from Dolphin or Files is refused under Wayland, that is a defect.
+- **Overwrite question (row 113):** it takes no answer for 0.7 s after it appears, and keys typed on without a pause answer nothing.
+- **Delete (row 112):** deleting a folder with subfolders works and reports nothing.
 
 Report the result per platform. Afterwards delete the scratch folder `$HOME/fernjo-m17`.
 
