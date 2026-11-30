@@ -6,20 +6,24 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versio
 
 ## [Unreleased]
 
+A file panel for SSH tabs (milestone 16), export for mRemoteNG (milestone 15), a clearer menu question in the Linux AppImage (milestone 14.1) and a security check of all of it (milestone 17).
+
 ### Added
 
-- File panel for SSH tabs (milestone 16): the "Files" button (Ctrl+Shift+E, Cmd+E on macOS) shows the server's files next to the terminal, using the tab's login. Browse, upload files and folders (button or drag and drop), download, rename, delete and create folders, with progress and cancel. Nothing is overwritten without asking; the question opens in the middle of the window. The server needs to offer SFTP.
-- Export for mRemoteNG (milestone 15): "Import, export & backup" can write all connections, or one folder, as a `confCons.xml` for mRemoteNG 1.76. Passwords are left out unless you tick "Include passwords" and set a master password of at least 12 characters; private keys are never exported. A report lists what could not be carried over. mRemoteNG cannot use every character in a master password: letters such as ä, é and ß work, € and most non-Latin characters are refused.
+- File panel for SSH tabs: "Files" (Ctrl+Shift+E, Cmd+E on macOS) shows the server's files next to the terminal. Browse, upload (button or drag and drop), download, rename, delete and create folders. Nothing is overwritten without asking. The server has to offer SFTP.
+- Export for mRemoteNG: all connections or one folder as a `confCons.xml` for mRemoteNG 1.76. Passwords are included only if you ask for them and set a master password of at least 12 characters (ä, é and ß work; € and most non-Latin characters do not). Private keys are never exported, and a report lists what could not be carried over.
 
 ### Changed
 
-- Importing from mRemoteNG now keeps domains also where no password is stored, and a folder's resolution and colour depth when the remote desktops below it inherit them.
-- Linux AppImage: the "Add fernjo to the application menu?" dialog now says that the icon may appear in the start menu and dock only after you log out and in again, and its text no longer has wide gaps.
+- Importing from mRemoteNG now keeps domains where no password is stored, and the resolution and colour depth of folders whose remote desktops inherit them.
+- Linux AppImage: the application menu question now says that the icon may appear only after you log out and in again.
+- Right-clicking an empty spot in the window no longer opens the web view's menu. Text fields and selected text keep theirs.
 
 ### Fixed
 
-- Importing a password-protected mRemoteNG file now works, also with letters such as ä, é or ß in the password; fernjo refused such a file as having a wrong key, even with the right one.
-- F5 and Ctrl+R (Cmd+R on macOS) no longer reload the app, which ended every session, when they are pressed outside a terminal or remote desktop. Inside those, the keys go to the shell or the remote machine as before. Ctrl+Shift+R (Cmd+R on macOS), which a terminal does nothing with, no longer reloads the app from there either.
+- Password-protected mRemoteNG files with letters such as ä, é or ß in the password now import.
+- F5, Ctrl+R (Cmd+R on macOS), a keyboard's Refresh key and the right-click "Reload" entry no longer reload the app, which ended every session. In a terminal or remote desktop, F5 and Ctrl+R still go to the other side.
+- Linux AppImage: a `%` in the file's path can no longer garble the application menu question or crash fernjo at start.
 
 ## [0.4.0] - 2026-11-28
 
