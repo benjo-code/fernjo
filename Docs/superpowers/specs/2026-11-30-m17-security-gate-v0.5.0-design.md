@@ -1,6 +1,6 @@
 # Milestone 17: security check and release readiness for v0.5.0 — design
 
-Date: 2026-11-30 · Status: waiting for the owner's approval · Roadmap: milestone 17 in `Docs/ROADMAP.md` · Branch: `feature/m17-security-gate-v0.5.0`
+Date: 2026-11-30 · Status: approved by the owner on 2026-11-30 · Roadmap: milestone 17 in `Docs/ROADMAP.md` · Branch: `feature/m17-security-gate-v0.5.0`
 
 ## Intent
 
