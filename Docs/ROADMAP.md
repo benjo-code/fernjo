@@ -47,7 +47,7 @@ Overall roadmap for the project. Every milestone is sized so that it can be comp
 | 14.1 | Linux AppImage: icon in the dock and start menu | 1 – fernjo app | ✅ done | [Plan](superpowers/plans/2026-11-28-milestone-14.1-appimage-icon.md) | 2026-11-28 |
 | 15 | Export to mRemoteNG format | 1 – fernjo app | ✅ done | [Plan](superpowers/plans/2026-11-28-milestone-15-mremoteng-export.md) | 2026-11-28 |
 | 16 | SFTP file browser | 1 – fernjo app | ✅ done | [Plan](superpowers/plans/2026-11-28-milestone-16-sftp.md) | 2026-11-29 |
-| 17 | Security check and release readiness for v0.5.0 | 1 – fernjo app | 🟡 planned | [Plan](superpowers/plans/2026-11-30-milestone-17-security-gate.md) | – |
+| 17 | Security check and release readiness for v0.5.0 | 1 – fernjo app | 🔵 in progress | [Plan](superpowers/plans/2026-11-30-milestone-17-security-gate.md) | – |
 | – | **Release `v0.5.0`** – mRemoteNG export and file transfer (M14.1 to M17) | – | ⬜ open | – | – |
 | 18 | Split panes and broadcast input | 1 – fernjo app | ⬜ open | – | – |
 | 19 | Local shell tabs | 1 – fernjo app | ⬜ open | – | – |
@@ -819,7 +819,7 @@ Goal: An open SSH tab can show the remote files next to the terminal, and the ow
 - [ ] Manual, owner: browse, download and upload against a real server on Windows, macOS and Linux, including a drag from the file manager into the panel – Windows only: 2026-11-29 on Windows 11, the owner’s run and the re-check Claude made in the real app at the owner’s request; both are recorded in the block “Open manual checks (owner)”. macOS and Linux have not been run. The owner closed the milestone on 2026-11-29 with these two platforms open.
 
 ## Milestone 17 – Security check and release readiness for v0.5.0
-**Status:** 🟡 planned · **Plan:** [2026-11-30-milestone-17-security-gate.md](superpowers/plans/2026-11-30-milestone-17-security-gate.md) · **Prerequisites:** M14.1, M15, M16
+**Status:** 🔵 in progress · **Plan:** [2026-11-30-milestone-17-security-gate.md](superpowers/plans/2026-11-30-milestone-17-security-gate.md) · **Prerequisites:** M14.1, M15, M16
 
 Goal: v0.5.0 is only released after an independent security check of what changed since v0.4.0 and a written go or no-go verdict; the milestone prepares the release and does not perform it.
 
@@ -830,7 +830,7 @@ Goal: v0.5.0 is only released after an independent security check of what change
 - [ ] Triage every finding in `Docs/release-checklist.md` (severity, disposition, evidence): fix all High and Medium findings, fix or have the owner accept each Low with the reason recorded in `Docs/DECISIONS.md`
 - [ ] Check that secrets still stay in Rust: the no-secret guard covers every command added since v0.4.0, and nothing secret reaches `connections.json`, `settings.json`, logs, sync data, update or transfer data or webview storage
 - [ ] Rehearsal of the first update: v0.4.0 rebuilt from its tag and the final candidate numbered 0.5.0 locally, both as debug builds with `tools/update-test.conf.json`, updated through the update window on each platform at hand; the result is recorded in `Docs/release-checklist.md` and a platform not run is named as open
-- [ ] Fix the release script test `release_publish_waits_for_the_hub_image` (`tools/test-release-scripts.sh`), which failed in CI on an unchanged workflow
+- [x] Fix the release script test `release_publish_waits_for_the_hub_image` (`tools/test-release-scripts.sh`), which failed in CI on an unchanged workflow
 - [ ] List every owner check that is still open for the milestones in this release (roadmap block "Open manual checks (owner)" and the criteria marked "Manual, owner") with the command or steps for each; the owner runs them or consciously defers each one, and the verdict names what was deferred
 - [ ] Release-readiness gate for v0.5.0: `CHANGELOG.md` `[Unreleased]` reads short and user-friendly, `README.md`, `SECURITY.md` and the privacy statement match what the app really does, the release workflow dry run on the milestone head is green (installers, smoke tests, hub image, `tools/check-no-build-paths.sh`), the files the release branch bumps are named (`Cargo.toml`, `package.json`, hub image tags), evidence on the final head, known gaps, and a go or no-go verdict for the owner
 

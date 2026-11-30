@@ -781,7 +781,7 @@
         {
           "id": "17",
           "title": "Security check and release readiness for v0.5.0",
-          "status": "planned",
+          "status": "in-progress",
           "plan": "superpowers/plans/2026-11-30-milestone-17-security-gate.md",
           "prerequisites": ["14.1","15","16"],
           "goal": "v0.5.0 is only released after an independent security check of what changed since v0.4.0 and a written go or no-go verdict; the milestone prepares the release and does not perform it.",
@@ -792,7 +792,7 @@
             { "text": "Triage every finding in `Docs/release-checklist.md` (severity, disposition, evidence): fix all High and Medium findings, fix or have the owner accept each Low with the reason recorded in `Docs/DECISIONS.md`", "done": false },
             { "text": "Check that secrets still stay in Rust: the no-secret guard covers every command added since v0.4.0, and nothing secret reaches `connections.json`, `settings.json`, logs, sync data, update or transfer data or webview storage", "done": false },
             { "text": "Rehearsal of the first update: v0.4.0 rebuilt from its tag and the final candidate numbered 0.5.0 locally, both as debug builds with `tools/update-test.conf.json`, updated through the update window on each platform at hand; the result is recorded in `Docs/release-checklist.md` and a platform not run is named as open", "done": false },
-            { "text": "Fix the release script test `release_publish_waits_for_the_hub_image` (`tools/test-release-scripts.sh`), which failed in CI on an unchanged workflow", "done": false },
+            { "text": "Fix the release script test `release_publish_waits_for_the_hub_image` (`tools/test-release-scripts.sh`), which failed in CI on an unchanged workflow", "done": true },
             { "text": "List every owner check that is still open for the milestones in this release (roadmap block \"Open manual checks (owner)\" and the criteria marked \"Manual, owner\") with the command or steps for each; the owner runs them or consciously defers each one, and the verdict names what was deferred", "done": false },
             { "text": "Release-readiness gate for v0.5.0: `CHANGELOG.md` `[Unreleased]` reads short and user-friendly, `README.md`, `SECURITY.md` and the privacy statement match what the app really does, the release workflow dry run on the milestone head is green (installers, smoke tests, hub image, `tools/check-no-build-paths.sh`), the files the release branch bumps are named (`Cargo.toml`, `package.json`, hub image tags), evidence on the final head, known gaps, and a go or no-go verdict for the owner", "done": false }
           ],
