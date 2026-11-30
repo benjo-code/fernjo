@@ -331,6 +331,51 @@ describe("OverwriteDialog and the keyboard", () => {
     expect(s.calls.sftpAnswer).toEqual([["sid-t", 1, 1, "replace"]]);
   });
 
+  test("a key held across the question starts the pause again with every repeat", async () => {
+    const s = await setup();
+    terminal();
+    await s.sudden(1, ask(1));
+    for (let held = 0; held < 12; held++) {
+      now += 100;
+      expect(press({ key: "Enter", repeat: true }).defaultPrevented).toBe(true);
+    }
+    now += 100;
+    expect(press({ key: "Tab" }).defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(dialog());
+  });
+
+  test("Skip by key at once is only for the panel that was asked at first", async () => {
+    const s = await setup();
+    grid().focus();
+    await s.job(1, ask(1, "mine.txt"), "t");
+    await s.job(1, ask(1, "theirs.txt"), "u");
+    expect(document.activeElement).toBe(button("Skip"));
+    // the first one's connection ends: another tab's question moves up
+    s.files.state("t", "disconnected");
+    await settle();
+    expect(heading()).toBe("“theirs.txt” already exists.");
+    expect(press({ key: "Enter" }).defaultPrevented).toBe(true);
+    await click(button("Skip"));
+    expect(s.calls.sftpAnswer).toEqual([]);
+  });
+
+  test("a press that began on another question is not an answer", async () => {
+    const s = await setup();
+    grid().focus();
+    await s.job(1, ask(1, "theirs.txt"), "u");
+    await s.job(1, ask(1, "mine.txt"), "t");
+    pressDown(button("Replace all"));
+    s.files.state("u", "disconnected");
+    await settle();
+    now += 1000;
+    // the button was held all along, and is let go over the new question
+    await click(button("Replace all"), { detail: 1 });
+    expect(s.calls.sftpAnswer).toEqual([]);
+    pressDown(button("Replace all"));
+    await click(button("Replace all"), { detail: 1 });
+    expect(s.calls.sftpAnswer).toEqual([["sid-t", 1, 1, "replaceAll"]]);
+  });
+
   test("a held space answers nothing", async () => {
     const s = await setup();
     grid().focus();

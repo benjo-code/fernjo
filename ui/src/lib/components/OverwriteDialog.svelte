@@ -23,12 +23,15 @@
   /** How long what was under way when the question came is given to pass, in milliseconds. */
   const QUIET_MS = 700;
   /** Until then nothing answers (`performance.now()` time), and each key starts the pause again.
-   * The one exception is a key on Skip for a user who was at the panel, or on an answer. */
+   * The one exception is a key on Skip for a user who was at the asking panel. */
   let quietUntil = 0;
-  /** The question came while the user was elsewhere: not even that key counts. */
+  /** The user was not at the panel when the question came, or it took another's place: not even
+   * that key counts. */
   let holdKeys = false;
   /** The pointer went down within the pause: the click that follows is not an answer. */
   let pressedEarly = false;
+  /** The question under the pointer when it went down; its release answers no other. */
+  let pressedOn: string | null = null;
 
   let dialog = $state<HTMLElement>();
   /** Where the focus was before the dialog came. */
@@ -59,7 +62,8 @@
       // also for a question that takes the place of another, perhaps under the pointer
       quietUntil = performance.now() + QUIET_MS;
       if (root.contains(active)) {
-        holdKeys = active === root;
+        // the user was never asked about this one
+        holdKeys = true;
         if (active !== root) skipButton()?.focus();
         return;
       }
@@ -77,12 +81,14 @@
     // would a click or a key that was on its way before (`detail` 0: a click made by a key)
     const byKeyOnSkip = e.detail === 0 && chosen === "skip" && !holdKeys;
     const early = performance.now() < quietUntil && !byKeyOnSkip;
-    if (e.detail > 1 || early || (e.detail > 0 && pressedEarly) || !asked) return;
+    const stray = e.detail > 0 && (pressedEarly || (pressedOn !== null && pressedOn !== key));
+    if (e.detail > 1 || early || stray || !asked) return;
     void files.answer(asked.tabId, asked.job, asked.question.id, chosen);
   }
 
   function onbuttondown(e: MouseEvent) {
     pressedEarly = performance.now() < quietUntil;
+    pressedOn = key;
     // the press would move the focus there, and the next Enter would take that answer
     if (pressedEarly) e.preventDefault();
   }
@@ -90,14 +96,15 @@
   function onkeydown(e: KeyboardEvent) {
     const takes = e.key === "Enter" || e.key === " ";
     const onSkip = takes && !holdKeys && e.target === skipButton();
-    if (takes && e.repeat) {
-      // a held Enter or space must not answer one question after the other
-      e.preventDefault();
-    } else if (performance.now() < quietUntil && !onSkip) {
-      // typed for what was there before ("Tab, Tab" for completion would reach "Replace all")
+    if (performance.now() < quietUntil && !onSkip) {
+      // typed for what was there before ("Tab, Tab" for completion would reach "Replace all"),
+      // also a key held since then
       e.preventDefault();
       e.stopPropagation();
       quietUntil = performance.now() + QUIET_MS;
+    } else if (takes && e.repeat) {
+      // a held Enter or space must not answer one question after the other
+      e.preventDefault();
     } else if (e.key === "Escape") {
       // vim and friends use it all the time: it must not decide anything about a transfer
       e.preventDefault();
