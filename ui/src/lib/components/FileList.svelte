@@ -361,9 +361,11 @@
     color: var(--color-text-muted);
   }
 
+  /* the spaces of a name are part of it */
   .name {
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: pre;
   }
 
   .entry .size,

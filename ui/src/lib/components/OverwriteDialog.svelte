@@ -192,6 +192,7 @@
     font-size: var(--text-md);
     font-weight: var(--weight-strong);
     overflow-wrap: anywhere;
+    white-space: pre-wrap;
   }
 
   .detail {
