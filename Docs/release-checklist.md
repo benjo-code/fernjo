@@ -979,6 +979,28 @@ Not run here: the live SSH container tests (CI job `rust`), the RDP tests that n
 
 Still unverified after the release: installing an update through the app on any platform (it runs with the release after v0.4.0, checks D and G), M13 check 4 on macOS and Linux (F), the earlier owner checks (H), tests on macOS, the fork pull request check of M11 row 73 and performance for 0.4.0.
 
+## v0.5.0 security review
+
+### Checks (2026-11-30, at `3fe260c`)
+
+Windows dev machine unless another place is named. The commits made while the checks ran change documents only.
+
+| Check | Where | Result |
+|---|---|---|
+| `/security-review` over `v0.4.0..HEAD` (run by a fresh agent; `origin/HEAD` is `origin/main` = `v0.4.0` = `80085d2`) | dev machine | covered all 127 files of `git diff --name-only v0.4.0..HEAD`; no finding at the skill's reporting threshold (8 of 10); three Medium candidates below it, not refuted, taken into triage; 62 candidates examined and rejected, three of them borderline and taken along |
+| `cargo deny check` (cargo-deny 0.22.0) | dev machine, native | `advisories ok, bans ok, licenses ok, sources ok`; no new ignore |
+| `pnpm audit --prod` (pnpm 12.21.0) | dev machine | no known vulnerabilities |
+| `gh api "repos/benjo-code/fernjo/code-scanning/alerts?state=open"`, and for `ref=refs/pull/80/merge` | GitHub | 0 and 0 |
+| CodeQL on pull request 80 (`actions`, `javascript-typescript`, `rust`) | CI | passed, 0 results each |
+| `gh api "repos/benjo-code/fernjo/dependabot/alerts?state=open"` | GitHub | 1: `glib` GHSA-wrw7-89jp-8q8g (medium), accepted since M0 |
+| `bash tools/check-workflows.sh` | dev machine | exit 0 |
+| `bash tools/test-release-scripts.sh` | Git Bash on the dev machine; CI job `workflows` | 164/164 passed; job passed |
+| gitleaks 8.30.1 `detect` with `.gitleaks.toml` | container | **exit 1:** 80 commits scanned, 4 matches of `generic-api-key`, all in `crates/fernjo-import/tests/fixtures/mremoteng-1.76.20-vectors.json` (commit `83dd78f`): made-up texts under made-up passwords, encrypted by mRemoteNG 1.76.20. The file is not on the allowlist; no workflow runs gitleaks. Taken into triage |
+| `cargo test -p fernjo-app` | dev machine, native | 521 + 2 + 19 + 30 passed, 0 failed, 1 ignored; `command_table_covers_every_tauri_command`, `no_response_contains_a_secret` and `no_sftp_command_takes_a_local_path` among them. The tests that need the SSH container return early here and run in CI job `rust` |
+| The new commands in the no-secret guard, by reading `vault_commands.rs` | dev machine | in `table()`: `sftp_open`, `sftp_navigate`, `sftp_new_folder`, `sftp_rename`, `sftp_delete`, `sftp_upload_dropped`, `sftp_cancel`, `sftp_answer`, `sftp_clear_finished`. Exempt (they take an `AppHandle` for the dialog) and covered through their plain functions in `table()`: `sftp_download` (`sftp_download_to`), `sftp_upload` (`sftp_upload_paths`), `export_mremoteng` (`export_mremoteng_to`, whose entry also scans the written file) |
+| Secrets in files, logs, events and web storage, by reading and by searching the lines added since `v0.4.0` | dev machine | nothing secret reaches them: `fernjo-core`, `fernjo-sync`, `fernjo-vault`, `fernjo-fs`, `fernjo-hub`, the sync commands, `app_settings.rs` and `open_tabs.rs` are unchanged, so `connections.json`, `settings.json` and sync data gained no field; no added product line logs or writes web storage (the layout store keeps one more width); the SFTP commands take no secret, and job events, reports and errors carry file names and fixed sentences (upload report lines also the local path of a failed or renamed item); the export writes passwords only encrypted into the chosen file and returns the file name and a report |
+| Release script check fix (M17, first task) | Git Bash on the dev machine | before: `release_checks_survive_a_large_job_block` and `release_checks_do_not_pipe_from_a_block` failed (the first reproduces the random failure: the reader stops early and `pipefail` fails the check); after: 164/164; with `job_block` emptied, every check that failed before still fails; with `hub-image` removed from the `needs` of `publish`, `release_publish_waits_for_the_hub_image` fails |
+
 ## v0.5.0 owner checks
 
 ### File panel on macOS and Linux (M16)
