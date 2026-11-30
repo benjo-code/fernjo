@@ -15,6 +15,83 @@ Log of architecture and technology decisions. Newest entries on top.
 **Rejected alternatives:** <What else was considered and why not>
 -->
 
+## 2026-11-30 – M17 threat model
+
+**Context:** M17 (`Docs/superpowers/specs/2026-11-30-m17-security-gate-v0.5.0-design.md`, section 1) reviews what changed since v0.4.0 before v0.5.0, which adds the mRemoteNG export (M15) and the SFTP file panel (M16). This entry adds to "M11 threat model" and "M14 threat model" what that version brings, and is the reviewers' frame. It describes the code at the start of M17 (`feature/m17-security-gate-v0.5.0`, before any M17 fix). **Open** marks a point with no protection or with one that no decision of the owner has accepted; nothing here is a review result or a fix. The webview configuration (CSP, capability) and the release workflow are unchanged since v0.4.0.
+
+**Decision:** the M11 and M14 models stay; the assets, assumptions and cells below are added to them.
+
+**Assets.** What each one touches:
+
+| Asset | Secrets | Data folder | Network | Webview |
+|---|---|---|---|---|
+| mRemoteNG export without passwords (`confCons.xml`: names, hosts, user names, domains, descriptions) | none | read from the loaded tree; the file may not be written into the data, settings or device folder | none | starts it through `export_mremoteng`; gets the file name and a report |
+| mRemoteNG export with passwords | the stored passwords of the exported credentials, each encrypted under the master password (AES-256-GCM, key by PBKDF2-HMAC-SHA1, 10000 rounds); everything else in the file is readable | as above | none | as above |
+| Master password of an export | the password itself | not stored | none | typed in a page field and sent to Rust as a command argument |
+| Vault entries read for an export (user name, domain, password; no private key is read) | passwords in Rust memory while the file is built | read from the open vault | none | never sent; only the report |
+| Imported mRemoteNG file (changed reader: password bytes, `Protected` word, domain and folder display settings) | the file's passwords go into the vault | adds nodes and vault entries | none | sees the preview and report |
+| SFTP names, listings and file contents | file contents may hold anything | none | a second channel on the tab's SSH connection | sees names, kinds, sizes, times and the path (control and direction characters replaced), job state and report; never file contents |
+| Local files read (upload) and written (download) | may hold anything, in any folder the user can reach | not meant to be touched; nothing stops a user from picking it in a dialog | sent to or received from the server | names appear in job state and report |
+| Drag and drop of files onto the window | none | none | starts an upload | gets drop id, count and position; Tauri's own drag events also carry the paths |
+| `sftp_*` commands (open, navigate, new folder, rename, delete, download, upload, upload dropped, cancel, answer, clear finished) | none | none | change files on the server and copy them both ways over the tab's login | calls them; no argument is a local path |
+| `russh-sftp` 4.0.0 and its new dependencies | parses all server replies inside the app process | none | speaks SFTP over fernjo's in-memory pipe, never the SSH channel itself | none |
+
+**Trust assumptions (accepted, not defended).** M11 assumptions 1, 4 and 7 and M14 assumption 4 apply unchanged (the device and its OS account are trusted; a script that runs in the webview holds the whole command set; trust on first use; pinned dependencies are trusted at their versions). Added:
+1. The folders, files and drops the user chooses are meant: fernjo does not judge which local file is uploaded or into which folder a download or an export goes (the export alone is kept out of fernjo's own folders).
+2. A server the user accepted is trusted to hold the files: it can show, change, withhold or drop any of them and answer any request with success. fernjo checks sizes, not contents, of a transfer.
+3. A file exported with passwords is as safe as its master password. Whoever holds the file can guess offline; the format fixes the derivation (mRemoteNG reads it).
+
+**Cells.** One table per adversary; assets not listed are out of its reach.
+
+*1. Hostile or compromised SSH server (SFTP)*
+
+| Asset | What it can do | What stops it | Accepted or open |
+|---|---|---|---|
+| The app process and the terminal | Send huge, endless, malformed or slow replies; stop reading; end or never greet the SFTP channel; confirm a channel late. | Packet cap 256 KiB checked before allocation; `russh-sftp` talks to a pipe fernjo can cut, data it does not take within 5 s stops the copying; listing caps (10 000 entries, 4 MiB of names, 100 empty replies, 60 s); job caps (100 000 items, 64 levels, 16 MiB of names, 100 report lines, 100 waiting jobs per tab); request timeout 60 s. | **Open (M16 limits):** one packet is decoded whole before the listing caps apply; the terminal can stand still up to 5 s after a bad packet; a channel confirmed after the connect timeout stays open until the connection ends. |
+| Local files written by a download | Choose names, types, sizes and data of what is downloaded. | Every name passes the local name rules (`sftp/local.rs`); links and special files are not followed or downloaded; `lstat` before each folder walk and file open; nothing is written through a link below the target folder; data goes to a new `.fernjo-part` file and is renamed when complete; more than the announced size plus 64 MiB, or less than announced, fails; an existing file is replaced only after a matching question. | **Open (M16 limits):** name rules follow the platform, not the target volume; macOS foldings are not verified on a Mac. |
+| Local files read by an upload | Claim what exists at the target so that a question or a numbered name follows. | The source is only what a dialog or a drop named; local links inside a folder are not followed. | |
+| Files on the server (delete, rename, replace) | Report a link as a folder or file; follow links in `lstat`; replace on a plain rename. | Delete and walks ask each folder itself with `lstat` and never follow a link; rename checks that the target does not exist. | **Open (M16 limits):** a server whose `lstat` follows links cannot be detected; one whose plain rename replaces defeats the "never replaces" checks. |
+| Webview | Choose every name shown. | Text only (`{@html}` forbidden by a test); control and direction characters replaced; the server's error texts are never kept or shown. | |
+
+*2. Other program on the server (another user or process that changes files while fernjo works)*
+
+| Asset | What it can do | What stops it | Accepted or open |
+|---|---|---|---|
+| Files on the server | Swap a walked folder for a link, or put a file in place, between a check and the action; read a temporary file. | Approval is bound to the `lstat` answer and checked again before the rename; after a question the folder chain is checked again; a replacement's temporary file opens with the owner's bits of the old file only. | **Open (M16 limits):** check-then-act windows, for delete as long as the walk; in an upload without a question a swapped folder is not noticed for later files; a new file's temporary copy has the server's default mode; temporary files can stay behind. |
+| Local files written by a download | Change what the server answers during a job (as cell 1). | As cell 1. | |
+
+*3. Hostile imported mRemoteNG file*
+
+| Asset | What it can do | What stops it | Accepted or open |
+|---|---|---|---|
+| The app process | Make parsing or key derivation expensive. | As in M11 cell 6 (byte scan, depth, PBKDF2 budget, string caps); a password character above U+00FF never derives a key. | |
+| `connections.json`, vault | Add nodes with any host, user name, domain and display setting; add vault entries; under M15 a node's own domain becomes its domain setting, and a vault entry gets no domain where an RDP connection using it has another one. | Plan-then-apply with a preview and report; sanitising of names and hosts; the user picks the file (M11 assumption 8). | Accepted (assumption 8). |
+
+*4. Other process on the device*
+
+| Asset | What it can do | What stops it | Accepted or open |
+|---|---|---|---|
+| Export file | Same user: read it, and guess the master password offline. Another user: read it if the chosen folder lets them. | With passwords the file is owner-only on Unix (0600) and written atomically without `.bak`; passwords are encrypted. Without passwords the mode is the default. On Windows the folder's ACL applies. | Accepted for the same user (M11 assumption 1); the readable names and hosts are an owner decision of M15. |
+| Local files of a transfer | Swap a folder for a link or a target file between check and action; read temporary files. | Exclusive creation of temporary files, owner-only on Unix while written; re-check before replacing; no write through a link below the target folder. | Accepted for the same user (M11 assumption 1). **Open (M16 limits)** for other users who can write the target folder: check-then-act windows, no hard links on some volumes, file identity only. |
+| Drag and drop | Drag files onto the window (needs the user's gesture); pass a link that names no file. | Only absolute paths count; one pending drop, used once, gone after 30 s and on a page load; a drop does nothing unless the page names it. | |
+
+*5. Webview script*
+
+| Asset | What it can do | What stops it | Accepted or open |
+|---|---|---|---|
+| Files on the server | On any connected SSH tab: list any path, make folders, rename, delete (the confirmation lives in the page), answer overwrite questions, cancel and clear jobs. | Rust checks session, listing id, index, names and limits. A script could already type into the same shell. | Accepted (M11 assumption 4). |
+| Local files | Open the download or upload dialog; answer "Replace" for a download the user started; send a pending drop to another folder or tab; see dropped paths through Tauri's drag events. | No command takes a local path; only a native dialog or a drop names local files; file contents never reach the webview. | **Open (M16 limit):** the last two. |
+| Export, vault passwords | Call `export_mremoteng` with a master password it chooses while the vault is unlocked; the passwords are then written, under that password, to where the user saves the file. | The native save dialog is the only step outside the page; the file's bytes never reach the webview; export into fernjo's folders is refused. | Accepted (M11 assumption 4). |
+
+*6. Hostile new dependency (`russh-sftp` and what it pulls in)*
+
+| Asset | What it can do | What stops it | Accepted or open |
+|---|---|---|---|
+| Everything in the app process | Run any code inside fernjo. | Pinned `=4.0.0`, `Cargo.lock`, `cargo deny` (advisories, licences, sources), Dependabot updates merged only by the owner. | Accepted (M14 assumption 4). |
+
+**Rationale:** the same shape as the M11 and M14 models, so a reviewer finds the cell of an attacker and an asset in one place.
+**Rejected alternatives:** rewriting the earlier models (entries are not changed after the fact).
+
 ## 2026-11-29 – M16: accepted limits of the SFTP file panel
 **Context:** SFTP names files by path only, the standard library cannot open a local file relative to a folder without following links, and a transfer can be cut off at any moment. These gaps are known and accepted for now.
 **Decision:** recorded as limits, not fixed in M16.
