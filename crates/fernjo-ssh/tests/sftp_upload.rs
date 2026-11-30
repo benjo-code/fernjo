@@ -263,17 +263,35 @@ async fn existing_files_ask_and_keep_their_permissions() {
 }
 
 #[tokio::test]
-async fn all_permission_bits_are_set_exactly() {
+async fn the_permission_bits_of_the_old_file_are_set_exactly() {
     let dir = local(&[("tool", b"new")]);
-    let fake = server().file("/up/tool", "old").mode("/up/tool", 0o6751);
+    let fake = server().file("/up/tool", "old").mode("/up/tool", 0o751);
     let (client, control) = start(fake, short()).await;
     let hooks = Hooks::new().answers([Overwrite::Replace]);
 
     let outcome = run(&client, &under(&dir, &["tool"]), &hooks).await;
 
     assert_clean(&outcome);
-    assert_eq!(control.mode("/up/tool"), Some(0o6751));
+    assert_eq!(control.mode("/up/tool"), Some(0o751));
     assert!(control.changes().iter().any(|c| c.starts_with("fsetstat")));
+}
+
+/// The new file belongs to whoever uploads it: setuid or setgid taken from the old one would let
+/// whoever made that one run the new content with the uploader's rights.
+#[tokio::test]
+async fn setuid_setgid_and_sticky_are_not_carried_to_the_new_file() {
+    for old in [0o4755, 0o2775, 0o1777, 0o6751] {
+        let dir = local(&[("tool", b"new")]);
+        let fake = server().file("/up/tool", "old").mode("/up/tool", old);
+        let (client, control) = start(fake, short()).await;
+        let hooks = Hooks::new().answers([Overwrite::Replace]);
+
+        let outcome = run(&client, &under(&dir, &["tool"]), &hooks).await;
+
+        assert_eq!(outcome.ending, Ending::Done);
+        assert_eq!(control.mode("/up/tool"), Some(old & 0o777), "{old:o}");
+        assert_line(&outcome, &["tool", "setuid, setgid", "not kept"]);
+    }
 }
 
 #[tokio::test]
@@ -293,10 +311,10 @@ async fn a_replacement_is_private_while_it_is_written() {
 
         let outcome = run(&client, &under(&dir, &["tool"]), &hooks).await;
 
-        assert_clean(&outcome);
+        assert_eq!(outcome.ending, Ending::Done);
         assert_eq!(control.asked_modes(), [Some(old & 0o700)], "{old:o}");
         assert_eq!(during.get(), Some(&(old & 0o700)), "{old:o}");
-        assert_eq!(control.mode("/up/tool"), Some(old), "{old:o}");
+        assert_eq!(control.mode("/up/tool"), Some(old & 0o777), "{old:o}");
     }
     // A new file is left to the server.
     let dir = local(&[("new", b"new")]);

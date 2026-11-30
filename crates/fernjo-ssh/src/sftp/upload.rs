@@ -668,11 +668,13 @@ impl<H: JobHooks> Job<'_, H> {
     ) -> Result<bool, Stop> {
         let temp = temp_path(&place.path)?;
         // The permissions of the file that is replaced. While the new one is not complete, only
-        // its owner gets any of them.
-        let bits = match place.approval {
-            Approval::Replace { stat, .. } => stat.permissions.map(|bits| bits & 0o7777),
+        // its owner gets any of them. Never setuid, setgid or sticky: the new file belongs to
+        // whoever uploads it, and whoever made the old one would run it with those rights.
+        let old = match place.approval {
+            Approval::Replace { stat, .. } => stat.permissions,
             Approval::New | Approval::Merge => None,
         };
+        let bits = old.map(|bits| bits & 0o777);
         let while_written = bits.map(|bits| bits & 0o700);
         // Should the job give up while the reply is under way, the file is removed once it comes.
         let made = self
@@ -705,6 +707,12 @@ impl<H: JobHooks> Job<'_, H> {
         // Does nothing once the file has its name, or is kept on purpose.
         if part.discard().await.is_err() {
             self.tell_left(local, &temp);
+        }
+        if matches!(done, Ok(true)) && old.is_some_and(|bits| bits & 0o7000 != 0) {
+            self.report.about(
+                local.as_bytes(),
+                "replaced; the setuid, setgid and sticky bits of the old file were not kept.",
+            );
         }
         done
     }
