@@ -1128,6 +1128,105 @@ With the fixes, also look at:
 
 Report the result per platform. Afterwards delete the scratch folder `$HOME/fernjo-m17`.
 
+## v0.5.0 update run
+
+**This is a rehearsal with rebuilt versions, not an update of the released v0.4.0.** Both sides are local debug builds that trust the published **test** key and ask a feed on your own machine: the tag `v0.4.0`, rebuilt, updates to the candidate `c08d413`, numbered 0.5.0 on that machine only. It shows that the v0.4.0 update code installs this candidate. It does not show the released binary, the real key or GitHub; those stay with the release acceptance.
+
+Such a build accepts any update signed with a key whose private half is public: never hand it to anyone else, and remove it afterwards (see "Clean up"). A platform is run or deferred.
+
+### Build the pair
+
+On the machine that runs the check, in the repository root (Git Bash on Windows, a terminal elsewhere). Needed on macOS: `xcode-select --install`, rustup, Node 22.12 or later, `npm install -g pnpm@12.21.0`; on CachyOS also `sudo pacman -S --needed webkit2gtk-4.1 base-devel curl wget file openssl appmenu-gtk-module libappindicator-gtk3 librsvg xdotool`. The Windows pair is already built on the development machine (folder `update-run` next to the repository): copy that folder to the Windows machine, or build it there with these steps.
+
+| Machine | `<bundle>` | Built file below `target/debug/bundle/` | `<FILE>` in the feed | `<KEY>` |
+|---|---|---|---|---|
+| Windows | `nsis` | `nsis/fernjo_<version>_x64-setup.exe` | `fernjo_0.5.0_x64-setup.exe` | `windows-x86_64` |
+| macOS, Intel | `app` | `macos/fernjo.app` | `fernjo_0.5.0_x64.app.tar.gz` | `darwin-x86_64` |
+| macOS, Apple Silicon | `app` | `macos/fernjo.app` | `fernjo_0.5.0_aarch64.app.tar.gz` | `darwin-aarch64` |
+| Linux | `appimage` | `appimage/fernjo_<version>_amd64.AppImage` | `fernjo_0.5.0_amd64.AppImage` | `linux-x86_64` |
+
+```bash
+git fetch origin --tags
+git worktree add --detach ../fernjo-v040 v0.4.0
+git worktree add --detach ../fernjo-cand c08d413
+mkdir -p ../update-run/old ../update-run/feed
+FEED="$(cd ../update-run/feed && pwd)"
+# the old version, unchanged
+(cd ../fernjo-v040 && pnpm install --frozen-lockfile && pnpm tauri build --debug --config tools/update-test.conf.json --bundles <bundle>)
+cp -R "../fernjo-v040/target/debug/bundle/<built file>" ../update-run/old/
+# the candidate, numbered 0.5.0 here and never committed
+cd ../fernjo-cand
+sed -i.bak 's/^version = "0\.4\.0"/version = "0.5.0"/' Cargo.toml && rm Cargo.toml.bak
+git diff Cargo.toml            # exactly one changed line
+pnpm install --frozen-lockfile && pnpm tauri build --debug --config tools/update-test.conf.json --bundles <bundle>
+cp "target/debug/bundle/<built file>" "$FEED/<FILE>"
+# macOS instead of the line above:
+#   COPYFILE_DISABLE=1 tar -C target/debug/bundle/macos -czf "$FEED/<FILE>" fernjo.app
+env -u TAURI_SIGNING_PRIVATE_KEY -u TAURI_SIGNING_PRIVATE_KEY_PASSWORD \
+  node node_modules/@tauri-apps/cli/tauri.js signer sign \
+  -f src-tauri/tests/fixtures/update-test-key/test-only.privkey -p "" --app-version 0.5.0 "$FEED/<FILE>"
+node -e 'const fs=require("fs");const [dir,key,file]=process.argv.slice(1);fs.writeFileSync(`${dir}/latest.json`,JSON.stringify({version:"0.5.0",notes:"Update test",platforms:{[key]:{signature:fs.readFileSync(`${dir}/${file}.sig`,"utf8"),url:`http://127.0.0.1:8765/${file}`}}},null,2))' "$FEED" <KEY> <FILE>
+```
+
+If the AppImage build fails on CachyOS, run both builds again with `NO_STRIP=true` in front; if that fails too, say so and the pair is built in the Linux build container on the development machine.
+
+**Windows pair (2026-11-30, development machine):** built with these steps as written, in `d:\VS-Code\update-run`; the main checkout stayed unchanged. SHA-256: `old/fernjo_0.4.0_x64-setup.exe` `75d56bb1611e92dcab129d7a091aac2d05f04dde52d4276dcb3b2a82e908f373`, `feed/fernjo_0.5.0_x64-setup.exe` `f26af8563a2bae3c04d17b9c0e1f1c6771112b7cd44922738e60a93c42435453`. `cargo run -p fernjo-core --example verify_update_signature -- tools/update-test.conf.json <setup> <setup>.sig --app-version 0.5.0` printed `signature ok`; with `--app-version 0.4.0`, and with `src-tauri/tauri.conf.json` (the release key), it exits 1. Neither build was installed or run.
+
+### Before
+
+1. Quit fernjo.
+2. If the machine holds fernjo data, copy it somewhere safe: the data folder (`%APPDATA%\fernjo`, `~/Library/Application Support/fernjo` or `~/.config/fernjo`, and the folder chosen in Settings if there is one) and the device folder (`%LOCALAPPDATA%\fernjo-device`, `~/Library/Application Support/fernjo-device` or `~/.local/share/fernjo-device`). On Linux also copy `~/.local/share/applications/fernjo.desktop` if it exists.
+3. Note the SHA-256 of `connections.json`, `vault.fernjo`, `settings.json` and, on Linux, that menu entry (`Get-FileHash`, `shasum -a 256`, `sha256sum`).
+4. **Turn the network off.** The feed is local, and sync cannot rewrite the files.
+
+### Run
+
+1. Serve the feed, on this machine only: in the folder `update-run/feed`, in a second terminal (stop it later with Ctrl+C):
+
+   ```bash
+   node -e 'const http=require("http"),fs=require("fs"),path=require("path");http.createServer((q,s)=>{console.log(q.method,q.url);fs.readFile(path.basename(q.url.split("?")[0]),(e,d)=>{if(e){s.writeHead(404);return s.end()}s.writeHead(200,{"Content-Length":d.length});s.end(d)})}).listen(8765,"127.0.0.1")'
+   ```
+
+2. Start the old build from `update-run/old` **without** `FERNJO_DATA_DIR`. Windows: run its setup (it replaces the installed fernjo). macOS: start `fernjo.app` from that writable folder. Linux: `chmod +x` and start the AppImage from that writable folder; it asks to add itself to the application menu: answer **"Not now", never "Add"** (that would point your real menu entry at a test build).
+3. Settings, "Updates" shows 0.4.0. "Check now" (or wait a minute) offers 0.5.0 with the notes "Update test". On Linux the button is "Update and restart", not the release page. Look at the update window, the progress bar and the marker in the sidebar, in light and dark at about 1280x800.
+4. "Update and restart".
+
+**Expected:** the server logs one request for `latest.json` per check and one for the file; the app closes; the new version starts and shows 0.5.0; the hashes are unchanged (change no setting); Windows asks for no administrator rights; no SmartScreen or Gatekeeper warning.
+
+**With a session connected** (a repeat from a fresh copy of the old build; only possible with an SSH server on the same machine, because the network is off): connect, "Check now", let the download finish. Expected: no dialog opens by itself; "Restart to update" asks "Install update?"; "Keep open" leaves the download ready.
+
+### macOS only: forged drop (row 110)
+
+After the update, before the clean up, with the network on again and the server stopped. Quit fernjo and start the 0.5.0 test build with a scratch folder: `FERNJO_DATA_DIR="$HOME/fernjo-m17" <folder>/fernjo.app/Contents/MacOS/fernjo`.
+
+1. Connect to a real SSH server, open "Files" in a folder made for this check.
+2. Control: drag a made-up file from Finder onto the panel. It uploads.
+3. Open the web inspector (right-click in a text field, "Inspect Element", or Safari's Develop menu) and run in its console:
+
+   ```js
+   const d = document.createElement("div");
+   d.textContent = "DRAG ME";
+   d.draggable = true;
+   d.style.cssText = "position:fixed;left:40px;top:200px;z-index:999;padding:30px;background:red;color:white";
+   d.addEventListener("dragstart", (e) => e.dataTransfer.setData("text/uri-list", "file:///etc/hosts"));
+   document.addEventListener("dragenter", (e) => e.preventDefault());
+   document.addEventListener("dragover", (e) => e.preventDefault());
+   document.body.append(d);
+   ```
+
+4. Drag the red box onto the file panel. **If a file `hosts` is uploaded, macOS is affected** (a finding). If nothing is uploaded, it is not.
+5. Delete the folder on the server.
+
+### Clean up
+
+1. Stop the server. Quit every test build and delete it.
+2. After a repeat with an SSH session, copy `known_hosts` (data folder) and `known_hosts.confirmed` (device folder) back from the backup, **before the network goes on**.
+3. Windows: install the released v0.4.0 from the GitHub release page and compare the setup's SHA-256 with that release's `SHA256SUMS`. macOS and Linux: use the released app again; on Linux check that the hash of the menu entry is unchanged.
+4. Turn the network on. The released app's "Check now" answers without an error (a test build left behind would fail with the server stopped).
+5. Delete `$HOME/fernjo-m17` if you made it. `git worktree remove --force ../fernjo-cand`, the same for `../fernjo-v040`, and delete `../update-run`.
+
+**Report per platform:** passed or failed for each expectation, the server's log lines, or "deferred".
+
 ## v0.1.0 security review
 
 Review date: 2026-11-18 (Windows 11; CI dry-run installers of run `44205574554`, PR #10). The checks of Steps 1-4 ran on `target/release/fernjo.exe` built from commit `1bc2762` (built after the last commit that touched `src-tauri`, `crates` or `ui`). The fix commits of this review (`64aa818`, `6648cff`, `5791506`) and the later import fixes (`36c3be0`, `de2a615`, `c809677`) post-date that binary; the real-app checks were not repeated on a rebuild, so they say nothing about those changes (the code fixes have their own tests). Every check below records its command, its result and the date. Real-app checks ran with a scratch `FERNJO_DATA_DIR`; the owner's real data folder was not read, printed or modified, and "Unlock automatically on this device" was never ticked.
