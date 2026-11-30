@@ -20,6 +20,14 @@
 
   const uid = $props.id();
 
+  /** How long what was under way when the question came is given to pass, in milliseconds. */
+  const QUIET_MS = 700;
+  /** Until then a click of the pointer does not count (`performance.now()` time). */
+  let quietUntil = 0;
+  /** The question came while the user was elsewhere: keys wait for the pause too, and each one
+   * starts it again. */
+  let holdKeys = false;
+
   let dialog = $state<HTMLElement>();
   /** Where the focus was before the dialog came. */
   let opener: HTMLElement | null = null;
@@ -54,18 +62,27 @@
       const atPanel =
         panel?.getAttribute("data-files-panel") === asked!.tabId &&
         !opener!.matches("input, textarea");
+      quietUntil = performance.now() + QUIET_MS;
+      holdKeys = !atPanel;
       (atPanel ? skipButton() : root)?.focus();
     });
   });
 
   function answer(e: MouseEvent, chosen: OverwriteAnswer) {
-    // the second click of a double click would answer a question that only just appeared
-    if (e.detail > 1 || !asked) return;
+    // the second click of a double click would answer a question that only just appeared, and so
+    // would a click or a key that was on its way before (`detail` 0: a click made by a key)
+    const early = performance.now() < quietUntil && (holdKeys || e.detail > 0);
+    if (e.detail > 1 || early || !asked) return;
     void files.answer(asked.tabId, asked.job, asked.question.id, chosen);
   }
 
   function onkeydown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
+    if (holdKeys && performance.now() < quietUntil) {
+      // typed for what was there before ("Tab, Tab" for completion would reach "Replace all")
+      e.preventDefault();
+      e.stopPropagation();
+      quietUntil = performance.now() + QUIET_MS;
+    } else if (e.key === "Escape") {
       // vim and friends use it all the time: it must not decide anything about a transfer
       e.preventDefault();
       e.stopPropagation();

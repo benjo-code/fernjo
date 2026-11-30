@@ -368,6 +368,8 @@ test("an_overwrite_question_pops_up_also_with_the_panel_closed_and_owns_the_keyb
   await chord();
   expect(panels()).toHaveLength(0);
 
+  // the user takes a moment: an answer given the instant the question appears does not count
+  vi.spyOn(performance, "now").mockReturnValue(performance.now() + 1000);
   [...dialog.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Skip")!.click();
   await settle();
   expect(s.calls.sftpAnswer).toEqual([["sid-1", 1, 1, "skip"]]);
