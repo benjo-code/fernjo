@@ -1506,6 +1506,29 @@ async fn a_local_folder_that_cannot_be_read_is_left_out() {
     assert_eq!(uploaded(&control), ["d", "d/open"]);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn an_entry_that_cannot_be_asked_about_does_not_fail_its_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = local(&[("d/names-only/file", b"hidden"), ("d/open", b"open")]);
+    let folder = dir.path().join("d/names-only");
+    let mode = |bits| fs::set_permissions(&folder, fs::Permissions::from_mode(bits)).unwrap();
+    // Its names can be read, nothing about them.
+    mode(0o400);
+    // Permissions do not hold back the superuser.
+    if fs::metadata(folder.join("file")).is_ok() {
+        mode(0o700);
+        return;
+    }
+    let (client, control) = start(server(), short()).await;
+
+    let outcome = run(&client, &under(&dir, &["d"]), &Hooks::new()).await;
+
+    mode(0o700);
+    assert_line(&outcome, &["names-only", "\"file\"", "could not be read"]);
+    assert_eq!(uploaded(&control), ["d", "d/names-only", "d/open"]);
+}
+
 #[tokio::test]
 async fn a_local_file_that_shrinks_fails() {
     let big = generated(BIG);

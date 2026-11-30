@@ -132,6 +132,7 @@ fn wire_name(name: &OsStr) -> Option<Vec<u8>> {
 const LINK: &str = "Not uploaded, links are not followed.";
 const SPECIAL: &str = "Not uploaded, it is not a file or folder.";
 const BAD_NAME: &str = "Not uploaded, this name cannot be used on the server.";
+const UNREAD: &str = "Not uploaded, it could not be read.";
 
 /// An entry that was counted and is not yet among the items.
 struct Found {
@@ -343,6 +344,24 @@ impl From<io::Error> for Unread {
     }
 }
 
+/// Whether an entry of a folder is a folder, and its size, which is only asked of a file; or why
+/// it is not uploaded. An entry that cannot be asked about is left out alone.
+fn entry_of(
+    kind: io::Result<fs::FileType>,
+    len: impl FnOnce() -> io::Result<u64>,
+) -> Result<(bool, u64), &'static str> {
+    let kind = kind.map_err(|_| UNREAD)?;
+    if kind.is_symlink() {
+        Err(LINK)
+    } else if kind.is_dir() {
+        Ok((true, 0))
+    } else if kind.is_file() {
+        Ok((false, len().map_err(|_| UNREAD)?))
+    } else {
+        Err(SPECIAL)
+    }
+}
+
 /// Reads one folder to its end, counting its entries, which are `depth` levels down. Blocks.
 fn read_folder(
     location: &Location,
@@ -363,30 +382,21 @@ fn read_folder(
         budget
             .take(depth, name.as_deref().unwrap_or(disk.as_encoded_bytes()))
             .map_err(Unread::Job)?;
-        // Neither of these follows a link.
-        let kind = entry.file_type()?;
         let Some(name) = name else {
             left_out.push((disk, BAD_NAME));
             continue;
         };
-        if kind.is_symlink() {
-            left_out.push((disk, LINK));
-        } else if !kind.is_dir() && !kind.is_file() {
-            left_out.push((disk, SPECIAL));
-        } else {
-            let size = if kind.is_file() {
-                entry.metadata()?.len()
-            } else {
-                0
-            };
-            entries.push(Found {
+        // Neither of these follows a link.
+        match entry_of(entry.file_type(), || Ok(entry.metadata()?.len())) {
+            Ok((folder, size)) => entries.push(Found {
                 parent: None,
                 depth,
                 name,
                 disk,
-                folder: kind.is_dir(),
+                folder,
                 size,
-            });
+            }),
+            Err(why) => left_out.push((disk, why)),
         }
     }
     entries.sort_by(|a, b| a.disk.cmp(&b.disk));
@@ -396,4 +406,25 @@ fn read_folder(
         entries,
         left_out,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_entry_that_cannot_be_asked_about_is_left_out_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        fs::write(&path, b"abc").unwrap();
+        let file = || Ok(fs::symlink_metadata(&path).unwrap().file_type());
+        let folder = || Ok(fs::symlink_metadata(dir.path()).unwrap().file_type());
+        let denied = || io::Error::from(io::ErrorKind::PermissionDenied);
+
+        assert_eq!(entry_of(file(), || Ok(3)), Ok((false, 3)));
+        // a folder's size is not asked for
+        assert_eq!(entry_of(folder(), || Err(denied())), Ok((true, 0)));
+        assert_eq!(entry_of(Err(denied()), || Ok(0)), Err(UNREAD));
+        assert_eq!(entry_of(file(), || Err(denied())), Err(UNREAD));
+    }
 }
