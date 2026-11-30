@@ -41,6 +41,9 @@ use super::{
 /// offers no rename that replaces, a file is replaced by removing it first; should the new one not
 /// take its name then, it is kept under its temporary name. These two steps, once begun, run in a
 /// task of their own and are finished also when the future is dropped.
+///
+/// A replacement gets the old file's permission bits, never setuid, setgid or sticky; the report
+/// says at its end how many files that was.
 pub async fn upload<H: JobHooks>(
     client: &SftpClient,
     sources: &[PathBuf],
@@ -48,8 +51,43 @@ pub async fn upload<H: JobHooks>(
     hooks: &H,
 ) -> Outcome {
     let mut report = Report::default();
-    let result = run(client, sources, target, hooks, &mut report).await;
+    let mut dropped = Dropped::default();
+    let result = run(client, sources, target, hooks, &mut report, &mut dropped).await;
+    dropped.tell(&mut report);
     Outcome::new(result, report)
+}
+
+/// The replacements that did not get the setuid, setgid or sticky bits of the old file: one line
+/// for all of them, at the end, so that they push no failure out of the report.
+#[derive(Default)]
+struct Dropped {
+    count: u64,
+    /// The local name of the first, fit to be shown.
+    first: String,
+}
+
+impl Dropped {
+    fn add(&mut self, local: &str) {
+        if self.count == 0 {
+            self.first = shown(local.as_bytes());
+        }
+        self.count += 1;
+    }
+
+    fn tell(self, report: &mut Report) {
+        let first = self.first;
+        match self.count {
+            0 => {}
+            1 => report.push(format!(
+                "{first}: uploaded; the setuid, setgid and sticky bits of the file it was to \
+                 replace were not set."
+            )),
+            count => report.push(format!(
+                "{count} files were uploaded, the first being {first}; the setuid, setgid and \
+                 sticky bits of the files they were to replace were not set."
+            )),
+        }
+    }
 }
 
 async fn run<H: JobHooks>(
@@ -58,6 +96,7 @@ async fn run<H: JobHooks>(
     target: &RemotePath,
     hooks: &H,
     report: &mut Report,
+    dropped: &mut Dropped,
 ) -> Result<(), SftpError> {
     let sources = walk_sources(sources, client.limits(), hooks, report).await?;
     let mut progress = Progress::default();
@@ -81,6 +120,7 @@ async fn run<H: JobHooks>(
         client,
         hooks,
         report,
+        dropped,
         progress,
         claims: NameClaims::new(Platform::Linux),
         overwrites: Overwrites::default(),
@@ -255,6 +295,7 @@ struct Job<'a, H> {
     client: &'a SftpClient,
     hooks: &'a H,
     report: &'a mut Report,
+    dropped: &'a mut Dropped,
     progress: Progress,
     claims: NameClaims,
     overwrites: Overwrites,
@@ -709,10 +750,7 @@ impl<H: JobHooks> Job<'_, H> {
             self.tell_left(local, &temp);
         }
         if matches!(done, Ok(true)) && old.is_some_and(|bits| bits & 0o7000 != 0) {
-            self.report.about(
-                local.as_bytes(),
-                "replaced; the setuid, setgid and sticky bits of the old file were not kept.",
-            );
+            self.dropped.add(local);
         }
         done
     }

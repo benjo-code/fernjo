@@ -290,8 +290,37 @@ async fn setuid_setgid_and_sticky_are_not_carried_to_the_new_file() {
 
         assert_eq!(outcome.ending, Ending::Done);
         assert_eq!(control.mode("/up/tool"), Some(old & 0o777), "{old:o}");
-        assert_line(&outcome, &["tool", "setuid, setgid", "not kept"]);
+        assert_line(&outcome, &["tool", "setuid, setgid", "were not set"]);
     }
+}
+
+/// One line says it for all of them: a report keeps only its first 100 lines, and a line per file
+/// would push out what failed.
+#[tokio::test]
+async fn dropped_bits_crowd_out_no_failure() {
+    let names: Vec<String> = (0..105).map(|at| format!("shared/{at:03}")).collect();
+    let mut files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"new"[..])).collect();
+    // walked last: a folder is in the way of this file
+    files.push(("zz", b"new"));
+    let dir = local(&files);
+    let mut fake = server().dir("/up/zz");
+    for name in &names {
+        fake = fake
+            .file(format!("/up/{name}"), "old")
+            .mode(format!("/up/{name}"), 0o2664);
+    }
+    let (client, _control) = start(fake, short()).await;
+    let hooks = Hooks::new().answers([Overwrite::ReplaceAll]);
+
+    let outcome = run(&client, &under(&dir, &["shared", "zz"]), &hooks).await;
+
+    assert_eq!(outcome.ending, Ending::Done);
+    let lines = &outcome.report.lines;
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].contains("zz"), "{lines:?}");
+    assert!(lines[1].contains("105 files"), "{lines:?}");
+    assert!(lines[1].contains("000"), "{lines:?}");
+    assert!(lines[1].contains("were not set"), "{lines:?}");
 }
 
 #[tokio::test]
@@ -611,7 +640,7 @@ async fn a_refused_step_keeps_the_original() {
         let dir = local(&[("file", b"new")]);
         let fake = server()
             .file("/up/file", "old")
-            .mode("/up/file", 0o600)
+            .mode("/up/file", 0o4600)
             .behaviour(behaviour.clone());
         let (client, control) = start(fake, short()).await;
         let hooks = Hooks::new().answers([Overwrite::Replace]);
@@ -622,7 +651,7 @@ async fn a_refused_step_keeps_the_original() {
         assert_line(&outcome, &["file", why]);
         assert_eq!(uploaded(&control), ["file"], "{behaviour:?}");
         assert_eq!(text(&control, "/up/file"), "old", "{behaviour:?}");
-        assert_eq!(control.mode("/up/file"), Some(0o600));
+        assert_eq!(control.mode("/up/file"), Some(0o4600));
         assert_eq!(control.open_handles(), 0, "{behaviour:?}");
     }
 }
@@ -922,7 +951,7 @@ async fn a_file_that_changes_during_the_upload_is_asked_about_again() {
         Hooks::new().answers([Overwrite::Replace, Overwrite::Skip]),
         |control| control.put_file("/up/file", b"changed meanwhile"),
     );
-    let fake = server().file("/up/file", "old");
+    let fake = server().file("/up/file", "old").mode("/up/file", 0o4755);
     let (client, control) = start_seen(fake, &seen).await;
 
     let outcome = run(&client, &under(&dir, &["file"]), &hooks).await;

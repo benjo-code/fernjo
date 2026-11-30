@@ -92,7 +92,7 @@ On a connected SSH tab, the "Files" button at the end of the tab strip opens a p
 - Downloads never follow links on the server. Files are not resumed or synchronised, and times are not copied.
 - Deleting a folder deletes everything inside and cannot be undone.
 - A transfer that is cut off by a crash, a lost connection or a log out can leave a file ending in `.fernjo-part` behind. It is usually an incomplete copy you can delete (but see the next point).
-- On a server without the OpenSSH extension for atomic rename, replacing a file takes two steps, so a cut connection can leave the new file only under its `.fernjo-part` name. A file replaced on the server keeps its permissions, but its owner and group may change.
+- On a server without the OpenSSH extension for atomic rename, replacing a file takes two steps, so a cut connection can leave the new file only under its `.fernjo-part` name. A file replaced on the server keeps its permissions (but never setuid, setgid or sticky), and its owner and group may change.
 
 ### Keyboard shortcuts
 
