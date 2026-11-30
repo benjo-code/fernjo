@@ -173,6 +173,67 @@ async fn requests_the_server_reads_too_slowly_do_not_pile_up() {
     assert!(accepted < 2000, "{accepted} removals were taken");
 }
 
+/// Reads every request whole and confirms it, over a pipe that takes a few bytes at a time.
+fn honest_server() -> DuplexStream {
+    let (near, mut far) = tokio::io::duplex(7);
+    tokio::spawn(async move {
+        loop {
+            let Ok(len) = far.read_u32().await else {
+                break;
+            };
+            let mut request = vec![0; len as usize];
+            if far.read_exact(&mut request).await.is_err() {
+                break;
+            }
+            // the greeting (type 1) has a version where the others have an id
+            let reply = if request[0] == 1 {
+                packet(VERSION, &3_u32.to_be_bytes())
+            } else {
+                let mut body = request[1..5].to_vec();
+                body.extend_from_slice(&0_u32.to_be_bytes());
+                string(&mut body, b"");
+                string(&mut body, b"");
+                packet(STATUS, &body)
+            };
+            if far.write_all(&reply).await.is_err() {
+                break;
+            }
+        }
+    });
+    near
+}
+
+/// Many requests under way at once, some of them given up, far more than 512 in all: a server
+/// that reads what it is sent is never cut off.
+#[tokio::test]
+async fn an_honest_server_with_many_requests_under_way_stays_connected() {
+    let client = SftpClient::start(honest_server(), SftpOptions::default())
+        .await
+        .unwrap();
+    let path = RemotePath::new(b"/f".to_vec()).unwrap();
+    for _ in 0..8 {
+        for _ in 0..20 {
+            let given_up = client.remove_file(&path);
+            tokio::pin!(given_up);
+            // made by the first poll, then dropped
+            tokio::select! {
+                biased;
+                _ = &mut given_up => {}
+                () = std::future::ready(()) => {}
+            }
+        }
+        let mut under_way = tokio::task::JoinSet::new();
+        for _ in 0..100 {
+            let (client, path) = (client.clone(), path.clone());
+            under_way.spawn(async move { client.remove_file(&path).await });
+        }
+        while let Some(removed) = under_way.join_next().await {
+            assert_eq!(removed.unwrap(), Ok(()));
+        }
+    }
+    assert!(!client.is_lost());
+}
+
 #[tokio::test]
 async fn a_handle_longer_than_the_protocol_allows_ends_the_client() {
     let (client, _ids, file) = open_on_a_deaf_server(vec![b'h'; 257]).await;
