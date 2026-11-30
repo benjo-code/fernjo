@@ -19,8 +19,43 @@ pub(super) struct Cut {
     done: AtomicBool,
     reader: Mutex<Option<Waker>>,
     writer: Mutex<Option<Waker>>,
-    /// Bytes of requests that were queued and have not been written to the stream.
-    unsent: Mutex<usize>,
+    unsent: Mutex<Unsent>,
+}
+
+/// The requests that were queued for the stream and have not fully left, counted by the packets
+/// that go out: each starts with the length of the rest in four bytes.
+#[derive(Default)]
+struct Unsent {
+    requests: usize,
+    /// The length of the packet under way, as far as it has gone out.
+    head: [u8; 4],
+    head_len: usize,
+    /// Bytes of that packet still to go.
+    body: usize,
+}
+
+impl Unsent {
+    fn written(&mut self, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            if self.head_len < self.head.len() {
+                let take = (self.head.len() - self.head_len).min(bytes.len());
+                self.head[self.head_len..self.head_len + take].copy_from_slice(&bytes[..take]);
+                self.head_len += take;
+                bytes = &bytes[take..];
+                if self.head_len < self.head.len() {
+                    return;
+                }
+                self.body = u32::from_be_bytes(self.head) as usize;
+            }
+            let take = self.body.min(bytes.len());
+            self.body -= take;
+            bytes = &bytes[take..];
+            if self.body == 0 {
+                self.head_len = 0;
+                self.requests = self.requests.saturating_sub(1);
+            }
+        }
+    }
 }
 
 impl Cut {
@@ -38,19 +73,20 @@ impl Cut {
         self.done.load(Ordering::SeqCst)
     }
 
-    /// Counts `bytes` that are about to be queued for the stream and answers how many wait to be
-    /// written with them.
-    pub(super) fn queued(&self, bytes: usize) -> usize {
+    /// Counts a request that is about to be queued for the stream and answers how many have not
+    /// fully left with it.
+    pub(super) fn queued(&self) -> usize {
         let mut unsent = self.unsent.lock().unwrap_or_else(PoisonError::into_inner);
-        *unsent = unsent.saturating_add(bytes);
-        *unsent
+        unsent.requests += 1;
+        unsent.requests
     }
 
-    /// The stream took `bytes`. More than were counted may arrive (the count leaves out part of
-    /// what a packet adds), so the number stops at zero.
-    fn written(&self, bytes: usize) {
-        let mut unsent = self.unsent.lock().unwrap_or_else(PoisonError::into_inner);
-        *unsent = unsent.saturating_sub(bytes);
+    /// The stream took `bytes`.
+    fn written(&self, bytes: &[u8]) {
+        self.unsent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .written(bytes);
     }
 
     /// Fails once cut. The waker is stored before the check, so a later cut wakes it.
@@ -106,8 +142,8 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Severable<S> {
     ) -> Poll<io::Result<usize>> {
         self.cut.check(&self.cut.writer, cx)?;
         let written = Pin::new(&mut self.stream).poll_write(cx, buf);
-        if let Poll::Ready(Ok(bytes)) = written {
-            self.cut.written(bytes);
+        if let Poll::Ready(Ok(taken)) = written {
+            self.cut.written(&buf[..taken]);
         }
         written
     }
@@ -120,5 +156,35 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Severable<S> {
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.cut.check(&self.cut.writer, cx)?;
         Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn packet(body: &[u8]) -> Vec<u8> {
+        let len = u32::try_from(body.len()).unwrap();
+        [&len.to_be_bytes()[..], body].concat()
+    }
+
+    #[test]
+    fn only_a_packet_that_left_whole_counts_as_sent() {
+        let packets = [packet(b"a"), packet(b""), packet(&[7; 300])].concat();
+        // in one piece, byte by byte, and cut inside the lengths
+        for piece in [packets.len(), 1, 3, 7] {
+            let cut = Cut::default();
+            for _ in 0..3 {
+                cut.queued();
+            }
+            let (most, last) = packets.split_at(packets.len() - 1);
+            for bytes in most.chunks(piece) {
+                cut.written(bytes);
+            }
+            // two have left, so the new request is the second one unsent
+            assert_eq!(cut.queued(), 2, "pieces of {piece}");
+            cut.written(last);
+            assert_eq!(cut.queued(), 2, "pieces of {piece}");
+        }
     }
 }

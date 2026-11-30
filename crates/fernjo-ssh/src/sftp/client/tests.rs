@@ -108,8 +108,69 @@ async fn requests_the_server_never_reads_do_not_pile_up() {
     }
     assert_eq!(end, Err(SftpError::Lost), "{accepted} writes were taken");
     assert!(client.is_lost());
-    // at most 8 MiB waited to be sent
-    assert!(accepted < 256, "{accepted} writes were taken");
+    // about 512 requests wait to be sent at most
+    assert!(accepted < 600, "{accepted} writes were taken");
+}
+
+/// Answers the greeting, then takes `taken` bytes of what the client sends for every reply it
+/// sends: less than a request is long, so what waits to be sent grows all the time.
+fn slow_server(taken: usize) -> (DuplexStream, mpsc::UnboundedSender<u32>) {
+    let (near, mut far) = tokio::io::duplex(1024);
+    let (ids, mut wanted) = mpsc::unbounded_channel::<u32>();
+    tokio::spawn(async move {
+        let len = far.read_u32().await.unwrap();
+        let mut greeting = vec![0; len as usize];
+        far.read_exact(&mut greeting).await.unwrap();
+        far.write_all(&packet(VERSION, &3_u32.to_be_bytes()))
+            .await
+            .unwrap();
+        let mut bytes = vec![0; taken];
+        while let Some(id) = wanted.recv().await {
+            let mut body = id.to_be_bytes().to_vec();
+            body.extend_from_slice(&0_u32.to_be_bytes());
+            string(&mut body, b"");
+            string(&mut body, b"");
+            if far.read_exact(&mut bytes).await.is_err()
+                || far.write_all(&packet(STATUS, &body)).await.is_err()
+            {
+                break;
+            }
+        }
+    });
+    (near, ids)
+}
+
+/// A removal of "/f" is 15 bytes on the wire; the server takes 10 for each that it confirms.
+#[tokio::test]
+async fn requests_the_server_reads_too_slowly_do_not_pile_up() {
+    let (stream, ids) = slow_server(10);
+    let client = SftpClient::start(stream, SftpOptions::default())
+        .await
+        .unwrap();
+    let path = RemotePath::new(b"/f".to_vec()).unwrap();
+    let mut accepted = 0_u32;
+    let mut end = Ok(());
+    for id in 1..5000 {
+        let remove = client.remove_file(&path);
+        tokio::pin!(remove);
+        // the request is made by the first poll; only then the reply goes out
+        end = tokio::select! {
+            biased;
+            end = &mut remove => end,
+            () = async {
+                let _ = ids.send(id);
+                std::future::pending().await
+            } => unreachable!(),
+        };
+        if end.is_err() {
+            break;
+        }
+        accepted += 1;
+    }
+    assert_eq!(end, Err(SftpError::Lost), "{accepted} removals were taken");
+    assert!(client.is_lost());
+    // about 512 unsent requests, each taken three removals apart
+    assert!(accepted < 2000, "{accepted} removals were taken");
 }
 
 #[tokio::test]

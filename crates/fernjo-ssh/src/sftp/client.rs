@@ -14,7 +14,7 @@ use super::path::is_listed_name;
 use super::sever::{Cut, Severable};
 use super::{
     JobLimits, MAX_EMPTY_REPLIES, MAX_HANDLE_LEN, MAX_LISTING_ENTRIES, MAX_LISTING_NAME_BYTES,
-    MAX_PACKET_LEN, MAX_PATH_LEN, MAX_UNSENT_BYTES, RemotePath, SftpError, SftpOptions,
+    MAX_PACKET_LEN, MAX_PATH_LEN, MAX_UNSENT_REQUESTS, RemotePath, SftpError, SftpOptions,
     check_new_name,
 };
 
@@ -102,9 +102,6 @@ impl Link {
 /// The extension of OpenSSH for a rename that replaces its target in one step.
 const POSIX_RENAME: &str = "posix-rename@openssh.com";
 
-/// What every request takes besides its strings and data, at least: length, type and id.
-const PACKET_HEAD: usize = 9;
-
 /// A client for one SFTP channel; clones share it. Dropping the last clone closes it.
 ///
 /// Once the channel is lost (see [`SftpError::is_lost`]) every call answers [`SftpError::Lost`].
@@ -177,7 +174,7 @@ impl SftpClient {
 
     /// The protocol's greeting.
     pub(super) async fn greet(&self) -> Result<(), SftpError> {
-        let version = self.request(0, self.inner.raw.init()).await?;
+        let version = self.request(self.inner.raw.init()).await?;
         let offered = version.extensions.contains_key(POSIX_RENAME);
         self.inner.posix_rename.store(offered, Ordering::Relaxed);
         Ok(())
@@ -231,15 +228,13 @@ impl SftpClient {
 
     /// What is at `path`, links followed; `None` when nothing is there.
     pub async fn stat(&self, path: &RemotePath) -> Result<Option<Stat>, SftpError> {
-        let len = path.as_bytes().len();
-        let reply = self.request(len, self.inner.raw.stat(path.as_bytes().to_vec()));
+        let reply = self.request(self.inner.raw.stat(path.as_bytes().to_vec()));
         found(reply.await.map(|reply| reply.attrs))
     }
 
     /// What is at `path`, a link itself; `None` when nothing is there.
     pub async fn lstat(&self, path: &RemotePath) -> Result<Option<Stat>, SftpError> {
-        let len = path.as_bytes().len();
-        let reply = self.request(len, self.inner.raw.lstat(path.as_bytes().to_vec()));
+        let reply = self.request(self.inner.raw.lstat(path.as_bytes().to_vec()));
         found(reply.await.map(|reply| reply.attrs))
     }
 
@@ -278,22 +273,20 @@ impl SftpClient {
         self.link().stream_dropped().await;
     }
 
-    /// One request, whose strings and data are `len` bytes long. An error that means the channel
-    /// is gone closes the client.
+    /// One request. An error that means the channel is gone closes the client.
     async fn request<T>(
         &self,
-        len: usize,
         reply: impl Future<Output = Result<T, ReplyError>>,
     ) -> Result<T, SftpError> {
-        self.queue(len)?;
+        self.queue()?;
         self.answer(reply).await
     }
 
     /// Counts a request that is about to be queued. `russh-sftp` queues without a bound and takes
-    /// a reply for a request it has not sent yet, so a server that stops reading and goes on
-    /// answering would make that queue grow for as long as it likes: such a channel is closed.
-    fn queue(&self, len: usize) -> Result<(), SftpError> {
-        if self.is_lost() || self.inner.cut.queued(PACKET_HEAD + len) > MAX_UNSENT_BYTES {
+    /// a reply for a request it has not sent yet, so a server that reads less than it answers
+    /// would make that queue grow for as long as it likes: such a channel is closed.
+    fn queue(&self) -> Result<(), SftpError> {
+        if self.is_lost() || self.inner.cut.queued() > MAX_UNSENT_REQUESTS {
             self.close();
             return Err(SftpError::Lost);
         }
@@ -320,8 +313,7 @@ impl SftpClient {
 
     /// `realpath`: the path the server resolves `path` to.
     pub(super) async fn real_path(&self, path: Vec<u8>) -> Result<RemotePath, SftpError> {
-        let len = path.len();
-        let name = self.request(len, self.inner.raw.realpath(path)).await?;
+        let name = self.request(self.inner.raw.realpath(path)).await?;
         let first = name.files.into_iter().next();
         RemotePath::new(first.ok_or(SftpError::InvalidPath)?.filename.into_bytes())
     }
@@ -333,16 +325,14 @@ impl SftpClient {
 
     /// Removes anything but a folder; a link itself.
     pub(super) async fn remove_file(&self, path: &RemotePath) -> Result<(), SftpError> {
-        let len = path.as_bytes().len();
-        self.request(len, self.inner.raw.remove(path.as_bytes().to_vec()))
+        self.request(self.inner.raw.remove(path.as_bytes().to_vec()))
             .await?;
         Ok(())
     }
 
     /// Removes an empty folder.
     pub(super) async fn remove_folder(&self, path: &RemotePath) -> Result<(), SftpError> {
-        let len = path.as_bytes().len();
-        self.request(len, self.inner.raw.rmdir(path.as_bytes().to_vec()))
+        self.request(self.inner.raw.rmdir(path.as_bytes().to_vec()))
             .await?;
         Ok(())
     }
@@ -350,8 +340,7 @@ impl SftpClient {
     /// Makes a folder, with the permissions the server gives.
     pub(super) async fn make_folder(&self, path: &RemotePath) -> Result<(), SftpError> {
         let attrs = FileAttributes::empty();
-        let len = path.as_bytes().len();
-        self.request(len, self.inner.raw.mkdir(path.as_bytes().to_vec(), attrs))
+        self.request(self.inner.raw.mkdir(path.as_bytes().to_vec(), attrs))
             .await?;
         Ok(())
     }
@@ -364,8 +353,7 @@ impl SftpClient {
         to: &RemotePath,
     ) -> Result<(), SftpError> {
         let (from, to) = (from.as_bytes().to_vec(), to.as_bytes().to_vec());
-        let len = from.len() + to.len();
-        self.request(len, self.inner.raw.rename(from, to)).await?;
+        self.request(self.inner.raw.rename(from, to)).await?;
         Ok(())
     }
 
@@ -382,9 +370,7 @@ impl SftpClient {
         to: &RemotePath,
     ) -> Result<(), SftpError> {
         let (from, to) = (from.as_bytes().to_vec(), to.as_bytes().to_vec());
-        let len = from.len() + to.len();
-        self.request(len, self.inner.raw.posix_rename(from, to))
-            .await?;
+        self.request(self.inner.raw.posix_rename(from, to)).await?;
         Ok(())
     }
 
@@ -395,10 +381,8 @@ impl SftpClient {
         bits: u32,
     ) -> Result<(), SftpError> {
         let attrs = permissions(Some(bits));
-        self.request(file.id_len(), async {
-            self.inner.raw.fsetstat(file.id()?, attrs).await
-        })
-        .await?;
+        self.request(async { self.inner.raw.fsetstat(file.id()?, attrs).await })
+            .await?;
         Ok(())
     }
 
@@ -411,7 +395,7 @@ impl SftpClient {
         offset: u64,
         data: &[u8],
     ) -> impl Future<Output = Result<(), SftpError>> + Send + use<'a> {
-        let sent = self.queue(file.id_len() + data.len()).map(|()| {
+        let sent = self.queue().map(|()| {
             let handle = file.id()?;
             self.inner.raw.write_nowait(handle, offset, data)
         });
@@ -462,17 +446,17 @@ impl SftpClient {
             let bytes = path.as_bytes().to_vec();
             let mut doomed = None;
             let reply = match what {
-                Open::Folder => client.request(bytes.len(), raw.opendir(bytes)).await?,
+                Open::Folder => client.request(raw.opendir(bytes)).await?,
                 Open::Read => {
                     let attrs = FileAttributes::empty();
                     client
-                        .request(bytes.len(), raw.open(bytes, OpenFlags::READ, attrs))
+                        .request(raw.open(bytes, OpenFlags::READ, attrs))
                         .await?
                 }
                 Open::New(bits) => {
                     let flags = OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE;
                     let reply = client
-                        .request(bytes.len(), raw.open(bytes, flags, permissions(bits)))
+                        .request(raw.open(bytes, flags, permissions(bits)))
                         .await?;
                     // Only now: a refused request made nothing that could be removed.
                     doomed = Some(path);
@@ -505,7 +489,7 @@ impl SftpClient {
         &self,
         folder: &OpenHandle,
     ) -> Result<Option<Vec<File>>, SftpError> {
-        self.request(folder.id_len(), async {
+        self.request(async {
             match self.inner.raw.readdir(folder.id()?).await {
                 Err(ReplyError::Status(status)) if status.status_code == StatusCode::Eof => {
                     Ok(None)
@@ -525,7 +509,7 @@ impl SftpClient {
         offset: u64,
         len: u32,
     ) -> Result<Option<Vec<u8>>, SftpError> {
-        self.request(file.id_len(), async {
+        self.request(async {
             match self.inner.raw.read(file.id()?, offset, len).await {
                 Err(ReplyError::Status(status)) if status.status_code == StatusCode::Eof => {
                     Ok(None)
@@ -648,9 +632,8 @@ impl OpenHandle {
         let Some(handle) = self.handle.take() else {
             return Ok(());
         };
-        let len = handle.as_ref().len();
         self.client
-            .request(len, self.client.inner.raw.close(handle))
+            .request(self.client.inner.raw.close(handle))
             .await?;
         Ok(())
     }
@@ -677,13 +660,6 @@ impl OpenHandle {
         self.doomed = None;
     }
 
-    /// How long the handle of [`Self::id`] is; 0 once closed.
-    fn id_len(&self) -> usize {
-        self.handle
-            .as_ref()
-            .map_or(0, |handle| handle.as_ref().len())
-    }
-
     fn id(&self) -> Result<SftpHandle, ReplyError> {
         self.handle
             .clone()
@@ -701,8 +677,7 @@ impl Drop for OpenHandle {
         self.runtime.spawn(async move {
             // Nobody waits for the results; a lost channel still closes the client.
             if let Some(handle) = handle {
-                let len = handle.as_ref().len();
-                let _ = client.request(len, client.inner.raw.close(handle)).await;
+                let _ = client.request(client.inner.raw.close(handle)).await;
             }
             if let Some(path) = doomed {
                 let _ = client.remove_file(&path).await;

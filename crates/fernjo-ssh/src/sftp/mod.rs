@@ -39,10 +39,10 @@ pub use upload::upload;
 const MAX_PACKET_LEN: u32 = 256 * 1024;
 /// Longest handle a server may give; the protocol's own limit.
 const MAX_HANDLE_LEN: usize = 256;
-/// Most bytes of requests that wait to be sent. Replies are what paces the requests, and a server
-/// may answer what it never read; an honest one leaves at most the requests under way, well below
-/// this.
-const MAX_UNSENT_BYTES: usize = 4 * 1024 * 1024;
+/// Most requests that wait to be written to the stream, whole or in part. Replies are what paces
+/// the requests, and a server may answer what it never read; an honest one leaves at most the
+/// requests under way, far fewer. A request is at most about 33 KiB.
+const MAX_UNSENT_REQUESTS: usize = 512;
 /// Longest remote path, in bytes.
 const MAX_PATH_LEN: usize = 4096;
 /// Longest new name, in bytes.
