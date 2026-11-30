@@ -34,6 +34,7 @@ Log of architecture and technology decisions. Newest entries on top.
 - **M15 importer:** an empty, non-inherited user name or domain is not kept as a blank setting for v0.5.0; the folder's value applies as before and the export report warns about it.
 - **CodeQL:** alerts #249 and #250 (a made-up password in a unit test) are dismissed as "used in tests".
 - **Manual checks:** to be run are the file panel on macOS and Linux, the forged-drop check on macOS and the update checks that the update run covers. Deferred are the failed install on Windows, the `.deb` and read-only AppImage cases, the M15 checks against mRemoteNG and a real Windows host, and the older checks (M7, M8, M10, M13 check 4 on macOS and Linux, the unverified items of v0.3.1, the fork pull request check of M11).
+- **Later the same day:** the owner reports the file panel check on macOS and Linux, the forged-drop check on macOS (nothing was uploaded, so row 110 needs no change there) and the update run on Windows, macOS and Linux as passed. Row 153, a test that asked the server for a folder before it read the shell's output, is fixed with the owner's yes.
 **Rationale:** the fixed rows are small and close a way to lose sessions, to be misled by a dialog or a name, or to have a release check fail; the accepted ones need local write access or a user's mistake, are bounded, or cost more than the case is worth.
 **Rejected alternatives:** fixing every Low row (more change right before a release).
 
