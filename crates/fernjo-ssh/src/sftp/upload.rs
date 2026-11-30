@@ -43,7 +43,8 @@ use super::{
 /// task of their own and are finished also when the future is dropped.
 ///
 /// A replacement gets the old file's permission bits, never setuid, setgid or sticky; the report
-/// says at its end how many files that was.
+/// says at its end how many files that was. It also names there every file that was replaced
+/// through a link, because the question about it names only the link.
 pub async fn upload<H: JobHooks>(
     client: &SftpClient,
     sources: &[PathBuf],
@@ -52,8 +53,20 @@ pub async fn upload<H: JobHooks>(
 ) -> Outcome {
     let mut report = Report::default();
     let mut dropped = Dropped::default();
-    let result = run(client, sources, target, hooks, &mut report, &mut dropped).await;
+    let mut linked = Report::default();
+    let result = run(
+        client,
+        sources,
+        target,
+        hooks,
+        &mut report,
+        &mut dropped,
+        &mut linked,
+    )
+    .await;
+    // After what failed, so that these lines push no failure out of the report.
     dropped.tell(&mut report);
+    report.append(linked);
     Outcome::new(result, report)
 }
 
@@ -97,6 +110,7 @@ async fn run<H: JobHooks>(
     hooks: &H,
     report: &mut Report,
     dropped: &mut Dropped,
+    linked: &mut Report,
 ) -> Result<(), SftpError> {
     let sources = walk_sources(sources, client.limits(), hooks, report).await?;
     let mut progress = Progress::default();
@@ -121,6 +135,7 @@ async fn run<H: JobHooks>(
         hooks,
         report,
         dropped,
+        linked,
         progress,
         claims: NameClaims::new(Platform::Linux),
         overwrites: Overwrites::default(),
@@ -296,6 +311,8 @@ struct Job<'a, H> {
     hooks: &'a H,
     report: &'a mut Report,
     dropped: &'a mut Dropped,
+    /// A line for each file that was replaced through a link.
+    linked: &'a mut Report,
     progress: Progress,
     claims: NameClaims,
     overwrites: Overwrites,
@@ -751,6 +768,15 @@ impl<H: JobHooks> Job<'_, H> {
         }
         if matches!(done, Ok(true)) && old.is_some_and(|bits| bits & 0o7000 != 0) {
             self.dropped.add(local);
+        }
+        if matches!(done, Ok(true))
+            && matches!(place.approval, Approval::Replace { linked: true, .. })
+        {
+            let target = shown(place.path.as_bytes());
+            self.linked.about(
+                local.as_bytes(),
+                &format!("the file \"{target}\", which a link points to, was replaced."),
+            );
         }
         done
     }

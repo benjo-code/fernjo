@@ -95,6 +95,17 @@ fn assert_line(outcome: &Outcome, words: &[&str]) {
     }
 }
 
+/// A line that says all of `words`, then one that names `target`, replaced through a link.
+fn assert_line_and_replaced(outcome: &Outcome, words: &[&str], target: &str) {
+    let lines = &outcome.report.lines;
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for word in words {
+        assert!(lines[0].contains(word), "no {word:?} in {lines:?}");
+    }
+    let replaced = format!("\"{target}\", which a link points to, was replaced");
+    assert!(lines[1].contains(&replaced), "no {replaced} in {lines:?}");
+}
+
 /// Waits for what a task of its own does on the server.
 async fn eventually(what: &str, done: impl Fn() -> bool) {
     timeout(Duration::from_secs(20), async {
@@ -422,7 +433,12 @@ async fn a_link_to_a_file_replaces_its_target() {
 
     let outcome = run(&client, &under(&dir, &["name"]), &hooks).await;
 
-    assert_clean(&outcome);
+    assert_eq!(outcome.ending, Ending::Done);
+    // The report names the file that was replaced: the question named only the link.
+    assert_line(
+        &outcome,
+        &["name: ", "\"/data/target\"", "a link", "was replaced"],
+    );
     assert_eq!(hooks.questions(), [("name".to_owned(), true)]);
     assert_eq!(text(&control, "/data/target"), "new");
     assert_eq!(control.mode("/data/target"), Some(0o640));
@@ -447,6 +463,35 @@ async fn a_link_to_a_file_replaces_its_target() {
     assert_line(&outcome, &["Skipped"]);
     assert_eq!(text(&control, "/data/target"), "old");
     assert!(control.changes().is_empty());
+}
+
+#[tokio::test]
+async fn replacements_through_links_are_all_named_and_crowd_out_no_failure() {
+    let names: Vec<String> = (0..101).map(|at| format!("shared/{at:03}")).collect();
+    let mut files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"new"[..])).collect();
+    // walked last: a folder is in the way of this file
+    files.push(("zz", b"new"));
+    let dir = local(&files);
+    let mut fake = server().dir("/up/zz");
+    for name in &names {
+        fake = fake
+            .file(format!("/data/{name}"), "old")
+            .link(format!("/up/{name}"), format!("/data/{name}"));
+    }
+    let (client, _control) = start(fake, short()).await;
+    let hooks = Hooks::new().answers([Overwrite::ReplaceAll]);
+
+    let outcome = run(&client, &under(&dir, &["shared", "zz"]), &hooks).await;
+
+    assert_eq!(outcome.ending, Ending::Done);
+    let lines = &outcome.report.lines;
+    assert_eq!(lines.len(), 100, "{lines:?}");
+    assert!(lines[0].contains("a folder is in the way"), "{lines:?}");
+    for (at, line) in lines.iter().enumerate().skip(1) {
+        let target = format!("\"/data/shared/{:03}\"", at - 1);
+        assert!(line.contains(&target), "no {target} in {line}");
+    }
+    assert_eq!(outcome.report.more, 2);
 }
 
 #[tokio::test]
@@ -814,7 +859,11 @@ async fn a_link_never_leads_to_a_file_the_job_uploaded() {
     assert_eq!(outcome.ending, Ending::Done);
     assert_eq!(text(&control, "/data/shared"), "one");
     assert_eq!(text(&control, "/up/two (2)"), "two");
-    assert_line(&outcome, &["two (2)", "this job already wrote"]);
+    assert_line_and_replaced(
+        &outcome,
+        &["two (2)", "this job already wrote"],
+        "/data/shared",
+    );
 
     // The same through a target folder that is reached by a link: "/up" is "/real".
     let fake = Fake::new()
@@ -849,7 +898,8 @@ async fn a_file_replaced_through_a_link_is_not_replaced_again_under_its_own_name
 
         let outcome = run(&client, &under(&dir, &["a", "z"]), &hooks).await;
 
-        assert_line(&outcome, &["z (2)", "this job already wrote"]);
+        let target = format!("{folder}/z");
+        assert_line_and_replaced(&outcome, &["z (2)", "this job already wrote"], &target);
         assert_eq!(text(&control, &format!("{folder}/z")), "through the link");
         assert_eq!(text(&control, &format!("{folder}/z (2)")), "by name");
         assert_eq!(hooks.questions(), [("a".to_owned(), true)]);
@@ -870,7 +920,11 @@ async fn two_links_to_names_that_differ_in_case_are_taken_for_one_file() {
 
     let outcome = run(&client, &under(&dir, &["one", "two"]), &hooks).await;
 
-    assert_line(&outcome, &["two (2)", "this job already wrote"]);
+    assert_line_and_replaced(
+        &outcome,
+        &["two (2)", "this job already wrote"],
+        "/data/File",
+    );
     assert_eq!(text(&control, "/data/File"), "one");
     assert_eq!(text(&control, "/data/file"), "lower");
     assert_eq!(text(&control, "/up/two (2)"), "two");
