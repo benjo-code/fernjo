@@ -303,6 +303,14 @@ test("a_remote_desktop_keeps_every_reload_key", async () => {
   }
 });
 
+test("the_browsers_refresh_key_is_swallowed_everywhere", async () => {
+  await start();
+  const { shell, desktop } = terminalAndRemoteDesktop();
+  const keys = [{ key: "BrowserRefresh" }, { key: "BrowserRefresh", shiftKey: true }];
+  // neither the shell nor the remote machine has a use for it, so nothing else would stop it
+  for (const el of [document.body, shell, desktop]) await swallowed(el, el.nodeName, keys);
+});
+
 const COMMAND_R: KeyboardEventInit[] = [
   { key: "r", metaKey: true },
   { key: "R", metaKey: true, shiftKey: true },

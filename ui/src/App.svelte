@@ -17,7 +17,7 @@
   import { LayoutStore, SIDEBAR_DEFAULT } from "./lib/layout.svelte";
   import { findNode } from "./lib/rows";
   import { SessionStore } from "./lib/sessions.svelte";
-  import { isMac, isReloadKey, routeKey } from "./lib/shortcuts";
+  import { isMac, isReloadKey, REFRESH_KEY, routeKey } from "./lib/shortcuts";
   import { tabToClose } from "./lib/tabs";
   import { TreeStore } from "./lib/store.svelte";
   import { SyncStore } from "./lib/sync.svelte";
@@ -275,14 +275,18 @@
    * into input (F5, and Ctrl+R, which searches a shell's history). Ctrl+Shift+R and Cmd+R give a
    * terminal no input, so it would let the page reload: those are swallowed there too. In the
    * capture phase, so that a component which keeps a key to itself (a dialog, the tree's rename
-   * field) cannot let one through.
+   * field) cannot let one through. The browser's Refresh key is neither a shell's nor a remote
+   * machine's, so it is swallowed everywhere.
    */
   function onreloadkey(e: KeyboardEvent) {
     const mac = isMac();
     const target = e.target instanceof Element ? e.target : null;
-    if (target?.closest("[data-remote-desktop]") || !isReloadKey(e, mac)) return;
-    const typed = e.key === "F5" || (!e.shiftKey && !(mac && e.metaKey));
-    if (typed && target?.closest(".xterm")) return;
+    if (!isReloadKey(e, mac)) return;
+    if (e.key !== REFRESH_KEY) {
+      if (target?.closest("[data-remote-desktop]")) return;
+      const typed = e.key === "F5" || (!e.shiftKey && !(mac && e.metaKey));
+      if (typed && target?.closest(".xterm")) return;
+    }
     e.preventDefault();
   }
 
