@@ -11,7 +11,7 @@
 //! links shows a swapped folder by its type, but not a folder swapped further up once the removals
 //! below it have begun.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::job::shown;
 use super::walk::{Walk, walk};
@@ -53,6 +53,8 @@ async fn remove<H: JobHooks>(
         walk: &walk,
         bases: HashMap::new(),
     };
+    // The folders the report has a line about.
+    let mut told = HashSet::new();
     // The folder whose entries went last.
     let mut last: Option<Folder> = None;
     // Backwards through the preorder: everything in a folder comes before the folder.
@@ -74,9 +76,9 @@ async fn remove<H: JobHooks>(
                 (Some(parent), _) => Some(checks.enter(parent).await?),
             };
             match folder {
-                Some(mut folder) if !folder.may_go() => {
+                Some(folder) if !folder.may_go() => {
                     stays = true;
-                    folder.tell(report);
+                    folder.tell(&mut told, report);
                     last = Some(folder);
                 }
                 folder => {
@@ -112,7 +114,7 @@ async fn remove<H: JobHooks>(
                     if let Some(folder) = &mut last
                         && matches!(folder.seen, Seen::Elsewhere)
                     {
-                        folder.tell_late(report);
+                        folder.tell_late(&mut told, report);
                         stays = true;
                     }
                 }
@@ -147,8 +149,6 @@ struct Folder {
     /// What `path` has to resolve to.
     expected: Result<RemotePath, SftpError>,
     seen: Seen,
-    /// Whether the report says why its entries stay.
-    told: bool,
 }
 
 impl Folder {
@@ -156,9 +156,9 @@ impl Folder {
         matches!(self.seen, Seen::AsWalked | Seen::Gone)
     }
 
-    /// One line for the folder, however much stays in it.
-    fn tell(&mut self, report: &mut Report) {
-        if std::mem::replace(&mut self.told, true) {
+    /// One line for the folder, however much stays in it and however often it is entered again.
+    fn tell(&self, told: &mut HashSet<u32>, report: &mut Report) {
+        if !told.insert(self.item) {
             return;
         }
         let path = shown(self.path.as_bytes());
@@ -174,8 +174,8 @@ impl Folder {
     }
 
     /// The change showed after a removal, which may have been carried out beyond it.
-    fn tell_late(&mut self, report: &mut Report) {
-        if std::mem::replace(&mut self.told, true) {
+    fn tell_late(&self, told: &mut HashSet<u32>, report: &mut Report) {
+        if !told.insert(self.item) {
             return;
         }
         let path = shown(self.path.as_bytes());
@@ -217,15 +217,12 @@ impl Checks<'_> {
                 base
             }
         };
-        let expected = match base {
-            Ok(mut path) => {
-                for &level in items.iter().rev() {
-                    path = path.join(&self.walk.items[level as usize].name)?;
-                }
-                Ok(path)
-            }
-            Err(error) => Err(error),
-        };
+        // What cannot be put together (a resolved path may be long) leaves the folder unchecked.
+        let mut expected = base;
+        for &level in items.iter().rev() {
+            let name = &self.walk.items[level as usize].name;
+            expected = expected.and_then(|path| path.join(name));
+        }
         let path = self.walk.path(item)?;
         let seen = self.see(&path, &expected, &levels).await?;
         Ok(Folder {
@@ -233,7 +230,6 @@ impl Checks<'_> {
             path,
             expected,
             seen,
-            told: false,
         })
     }
 

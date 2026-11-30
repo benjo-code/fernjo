@@ -102,6 +102,10 @@ pub enum Behaviour {
     Realpath(Vec<u8>),
     /// `realpath` does not follow a link at the end of the path.
     RealpathKeepsLinks,
+    /// `realpath` answers the path as it was asked, following no link at all.
+    TextRealpath,
+    /// `realpath` of exactly this path is not permitted.
+    RefuseRealpath(Vec<u8>),
     /// As the first request of kind `on` for exactly `path` arrives, and before it is carried
     /// out, another program puts a link to `to` at `at`.
     LinkOn {

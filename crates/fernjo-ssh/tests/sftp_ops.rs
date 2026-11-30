@@ -349,7 +349,8 @@ async fn a_swapped_folder_is_told_once() {
     assert_eq!(swapped, 1, "{:?}", outcome.report.lines);
 }
 
-/// A server whose `realpath` answers the path as it was asked still tells a link by `lstat`.
+/// A server whose `realpath` does not follow a link at the end of a path still tells it by
+/// `lstat`.
 #[tokio::test]
 async fn a_swap_is_noticed_without_a_resolving_realpath() {
     for swapped in ["/d/tree/sub/deeper", "/d/tree/sub"] {
@@ -402,6 +403,106 @@ async fn a_selection_reached_through_a_link_is_deleted() {
 
     done_without_report(&outcome);
     assert!(!control.exists("/d/tree"));
+}
+
+/// Only the resolved path shows a folder swapped further up once its removals have begun: every
+/// folder on the way is still a folder.
+#[tokio::test]
+async fn a_folder_swapped_further_up_during_the_removals_costs_at_most_one() {
+    let names = ["a", "b", "c", "d", "e"];
+    let fake = names.iter().fold(Fake::new(), |fake, name| {
+        fake.file(format!("/keep/deeper/{name}"), b"kept".to_vec())
+            .file(format!("/d/tree/sub/deeper/{name}"), b"1".to_vec())
+    });
+    let fake = fake.behaviour(link_on(Op::Remove, "/d/tree/sub/deeper/d"));
+    let (client, control) = start(fake, short()).await;
+
+    let outcome = run(&client, &["/d/tree"], &Hooks::new()).await;
+
+    assert_eq!(outcome.ending, Ending::Done);
+    let kept = names
+        .iter()
+        .filter(|name| control.exists(format!("/keep/deeper/{name}")))
+        .count();
+    assert_eq!(kept, names.len() - 1);
+}
+
+/// Without any link followed by `realpath`, every level on the way is still asked for its type
+/// before a folder's first removal.
+#[tokio::test]
+async fn every_level_is_looked_at_before_a_folder_is_emptied() {
+    let fake = Fake::new()
+        .file("/keep/deeper/x", b"kept".to_vec())
+        .file("/d/tree/sub/deeper/x", b"1".to_vec())
+        .behaviour(Behaviour::TextRealpath);
+    let (outcome, control) = delete_while_swapping(fake, "x", |control| {
+        control.put_link("/d/tree/sub", "/keep");
+    })
+    .await;
+
+    assert!(control.exists("/keep/deeper/x"));
+    assert_says_swapped(&outcome);
+}
+
+#[tokio::test]
+async fn a_folder_that_cannot_be_checked_keeps_its_content() {
+    let fake = Fake::new()
+        .file("/d/tree/sub/a", b"1".to_vec())
+        .file("/d/tree/sub/b", b"2".to_vec())
+        .behaviour(Behaviour::RefuseRealpath(b"/d/tree/sub".to_vec()));
+    let (client, control) = start(fake, short()).await;
+
+    let outcome = run(&client, &["/d/tree"], &Hooks::new()).await;
+
+    assert_eq!(outcome.ending, Ending::Done);
+    assert!(control.exists("/d/tree/sub/a") && control.exists("/d/tree/sub/b"));
+    let lines = &outcome.report.lines;
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("could not be checked"), "{lines:?}");
+}
+
+/// A folder is left and entered again around each of its subfolders.
+#[tokio::test]
+async fn a_swapped_folder_with_subfolders_is_told_once() {
+    let fake = ["a", "c", "e"]
+        .iter()
+        .fold(Fake::new().dir("/keep"), |fake, name| {
+            fake.file(format!("/d/tree/sub/{name}"), b"1".to_vec())
+        })
+        .file("/d/tree/sub/b/x", b"1".to_vec())
+        .file("/d/tree/sub/d/x", b"1".to_vec());
+    let (outcome, _control) = delete_while_swapping(fake, "e", |control| {
+        control.put_link("/d/tree/sub", "/keep");
+    })
+    .await;
+
+    let lines = &outcome.report.lines;
+    let own = lines
+        .iter()
+        .filter(|line| line.starts_with("/d/tree/sub: "))
+        .count();
+    assert_eq!(own, 1, "{lines:?}");
+}
+
+/// A path the server resolves to something longer than a path may be: that folder cannot be
+/// checked, and the job goes on.
+#[tokio::test]
+async fn a_resolved_path_that_grows_too_long_fails_its_folder_only() {
+    let mut long = b"/".to_vec();
+    long.resize(4095, b'p');
+    let fake = Fake::new()
+        .file("/d/tree/a", b"1".to_vec())
+        .file("/d/other", b"2".to_vec())
+        .behaviour(Behaviour::Realpath(long));
+    let (client, control) = start(fake, short()).await;
+
+    let outcome = run(&client, &["/d/tree", "/d/other"], &Hooks::new()).await;
+
+    assert_eq!(outcome.ending, Ending::Done);
+    assert!(control.exists("/d/tree/a"));
+    assert!(!control.exists("/d/other"));
+    let lines = &outcome.report.lines;
+    assert!(lines[0].contains("could not be checked"), "{lines:?}");
 }
 
 #[tokio::test]

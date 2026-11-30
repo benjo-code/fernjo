@@ -212,6 +212,13 @@ impl server::Handler for Server {
             if let Behaviour::Realpath(answer) = behaviour {
                 return names(id, vec![file(answer.clone(), FileAttributes::default())]);
             }
+            if matches!(behaviour, Behaviour::TextRealpath) {
+                let asked = path.as_bytes().to_vec();
+                return names(id, vec![file(asked, FileAttributes::default())]);
+            }
+            if matches!(behaviour, Behaviour::RefuseRealpath(at) if at == path.as_bytes()) {
+                return Err(status(StatusCode::PermissionDenied));
+            }
         }
         let state = lock(&self.state);
         let follow = !self.has(|b| matches!(b, Behaviour::RealpathKeepsLinks));
