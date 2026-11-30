@@ -91,7 +91,8 @@
 //! No command takes a local path: the dialogs run here and a drop is named by its id. What
 //! follows them is in [`sftp_download_to`] and [`sftp_upload_paths`], which take what a dialog
 //! or a drop brings and are not commands. They keep what the panel showed before the dialog: a
-//! panel that moved on meanwhile does not change where a job goes.
+//! panel that moved on meanwhile does not change where a job goes. Each dialog's title says what
+//! it does and names the connection ([`dialog_title`]).
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -103,7 +104,8 @@ use fernjo_ssh::sftp::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::commands::CommandError;
+use crate::commands::{CommandError, with_store};
+use crate::connect_plan::Target;
 use crate::sessions::{Files, Panel, Shown, Work};
 use crate::state::AppState;
 
@@ -177,6 +179,52 @@ impl From<OverwriteAnswer> for Overwrite {
 pub enum UploadKind {
     Files,
     Folder,
+}
+
+/// A native dialog of the file panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileDialog {
+    Download,
+    UploadFiles,
+    UploadFolder,
+}
+
+/// The most characters of a connection's name a dialog title shows.
+const TITLE_NAME_CHARS: usize = 60;
+
+/// The title of a file dialog of session `id`: what it does and which connection it is for, so
+/// that a dialog to upload cannot be taken for one to download into.
+pub fn dialog_title(state: &AppState, id: &str, dialog: FileDialog) -> String {
+    let server = match connection_name(state, id) {
+        Some(name) => format!("“{name}”"),
+        None => "the server".to_owned(),
+    };
+    match dialog {
+        FileDialog::Download => format!("Download from {server}: choose where to save"),
+        FileDialog::UploadFiles => format!("Upload to {server}: choose files"),
+        FileDialog::UploadFolder => format!("Upload to {server}: choose a folder"),
+    }
+}
+
+/// The name of the connection of session `id`, or the host of a quick connection: one line of at
+/// most [`TITLE_NAME_CHARS`] characters.
+fn connection_name(state: &AppState, id: &str) -> Option<String> {
+    let name = match state.sessions.target(id)? {
+        Target::Node(node) => with_store(state, |store| {
+            Ok(store.tree().get(node).map(|node| node.name.clone()))
+        })
+        .ok()??,
+        Target::Quick(quick) => quick.host,
+    };
+    let mut name: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if let Some((cut, _)) = name.char_indices().nth(TITLE_NAME_CHARS) {
+        name.truncate(cut);
+        name.push('…');
+    }
+    Some(name)
 }
 
 /// A [`NavTarget`] resolved against the panel; what is left needs the server.
@@ -578,10 +626,10 @@ pub mod handlers {
             .transpose()
     }
 
-    fn local_path(picked: FilePath) -> Result<PathBuf, CommandError> {
+    pub(super) fn local_path(picked: FilePath) -> Result<PathBuf, CommandError> {
         picked.into_path().map_err(|_| CommandError {
             code: "file_unreadable".to_string(),
-            message: "the chosen file is not a local file".to_string(),
+            message: "The chosen file is not a local file.".to_string(),
         })
     }
 
@@ -642,6 +690,7 @@ pub mod handlers {
         indices: Vec<usize>,
     ) -> Result<Option<u64>, CommandError> {
         let state = app.state::<AppState>();
+        let title = super::dialog_title(&state, &id, FileDialog::Download);
         let last = state
             .last_download_dir
             .lock()
@@ -650,7 +699,7 @@ pub mod handlers {
         // opened only when it is awaited, after everything that can refuse
         let dialog = async {
             let picked = pick(&app, move |app| {
-                let mut dialog = app.dialog().file();
+                let mut dialog = app.dialog().file().set_title(title);
                 if let Some(last) = last {
                     dialog = dialog.set_directory(last);
                 }
@@ -671,8 +720,16 @@ pub mod handlers {
         kind: UploadKind,
     ) -> Result<Option<u64>, CommandError> {
         let state = app.state::<AppState>();
+        let title = super::dialog_title(
+            &state,
+            &id,
+            match kind {
+                UploadKind::Files => FileDialog::UploadFiles,
+                UploadKind::Folder => FileDialog::UploadFolder,
+            },
+        );
         let dialog = pick(&app, move |app| {
-            let dialog = app.dialog().file();
+            let dialog = app.dialog().file().set_title(title);
             match kind {
                 UploadKind::Files => dialog.blocking_pick_files(),
                 UploadKind::Folder => dialog.blocking_pick_folder().map(|folder| vec![folder]),
