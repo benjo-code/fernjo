@@ -279,6 +279,66 @@ describe("OverwriteDialog and the keyboard", () => {
     expect(s.calls.sftpAnswer).toEqual([["sid-t", 1, 1, "skip"]]);
   });
 
+  /** A press of the pointer; false when the dialog stopped it (it then moves no focus). */
+  const pressDown = (el: Element) =>
+    el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+
+  test("a click that is too early does not leave the focus on its answer", async () => {
+    const s = await setup();
+    terminal();
+    await s.sudden(1, ask(1));
+    // a browser moves the focus with the press; a later Enter would press what has it
+    expect(pressDown(button("Replace all"))).toBe(false);
+    now += 1000;
+    // pressed too early, released late: still not an answer
+    await click(button("Replace all"), { detail: 1 });
+    expect(s.calls.sftpAnswer).toEqual([]);
+    expect(pressDown(button("Replace all"))).toBe(true);
+    await click(button("Replace all"), { detail: 1 });
+    expect(s.calls.sftpAnswer).toEqual([["sid-t", 1, 1, "replaceAll"]]);
+  });
+
+  test("from the file panel only Skip can be taken at once", async () => {
+    const s = await setup();
+    grid().focus();
+    await s.sudden(1, ask(1));
+    // a Tab that was meant for the panel does not move on to "Replace all"
+    expect(press({ key: "Tab" }).defaultPrevented).toBe(true);
+    expect(press({ key: "Tab", shiftKey: true }).defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(button("Skip"));
+    await click(button("Replace all"));
+    await click(button("Replace"));
+    expect(s.calls.sftpAnswer).toEqual([]);
+  });
+
+  test("a question that takes the place of another waits again", async () => {
+    const s = await setup();
+    grid().focus();
+    await s.job(1, ask(1, "theirs.txt"), "u");
+    await s.job(1, ask(1, "mine.txt"), "t");
+    button("Replace all").focus();
+    // the first one's connection ends, and the second moves up under the pointer
+    s.files.state("u", "disconnected");
+    await settle();
+    expect(heading()).toBe("“mine.txt” already exists.");
+    expect(pressDown(button("Replace all"))).toBe(false);
+    await click(button("Replace all"), { detail: 1 });
+    await click(button("Replace"), { detail: 1 });
+    expect(s.calls.sftpAnswer).toEqual([]);
+    now += 1000;
+    pressDown(button("Replace"));
+    await click(button("Replace"), { detail: 1 });
+    expect(s.calls.sftpAnswer).toEqual([["sid-t", 1, 1, "replace"]]);
+  });
+
+  test("a held space answers nothing", async () => {
+    const s = await setup();
+    grid().focus();
+    await s.job(1, ask(1));
+    expect(press({ key: " ", repeat: true }).defaultPrevented).toBe(true);
+    expect(press({ key: " " }).defaultPrevented).toBe(false);
+  });
+
   test("ignores Escape and a held Enter", async () => {
     const s = await setup();
     grid().focus();

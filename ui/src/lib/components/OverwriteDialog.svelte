@@ -22,11 +22,13 @@
 
   /** How long what was under way when the question came is given to pass, in milliseconds. */
   const QUIET_MS = 700;
-  /** Until then a click of the pointer does not count (`performance.now()` time). */
+  /** Until then nothing answers (`performance.now()` time), and each key starts the pause again.
+   * The one exception is a key on Skip for a user who was at the panel, or on an answer. */
   let quietUntil = 0;
-  /** The question came while the user was elsewhere: keys wait for the pause too, and each one
-   * starts it again. */
+  /** The question came while the user was elsewhere: not even that key counts. */
   let holdKeys = false;
+  /** The pointer went down within the pause: the click that follows is not an answer. */
+  let pressedEarly = false;
 
   let dialog = $state<HTMLElement>();
   /** Where the focus was before the dialog came. */
@@ -54,7 +56,10 @@
     if (!root || !key) return;
     untrack(() => {
       const active = document.activeElement;
+      // also for a question that takes the place of another, perhaps under the pointer
+      quietUntil = performance.now() + QUIET_MS;
       if (root.contains(active)) {
+        holdKeys = active === root;
         if (active !== root) skipButton()?.focus();
         return;
       }
@@ -62,7 +67,6 @@
       const atPanel =
         panel?.getAttribute("data-files-panel") === asked!.tabId &&
         !opener!.matches("input, textarea");
-      quietUntil = performance.now() + QUIET_MS;
       holdKeys = !atPanel;
       (atPanel ? skipButton() : root)?.focus();
     });
@@ -71,13 +75,25 @@
   function answer(e: MouseEvent, chosen: OverwriteAnswer) {
     // the second click of a double click would answer a question that only just appeared, and so
     // would a click or a key that was on its way before (`detail` 0: a click made by a key)
-    const early = performance.now() < quietUntil && (holdKeys || e.detail > 0);
-    if (e.detail > 1 || early || !asked) return;
+    const byKeyOnSkip = e.detail === 0 && chosen === "skip" && !holdKeys;
+    const early = performance.now() < quietUntil && !byKeyOnSkip;
+    if (e.detail > 1 || early || (e.detail > 0 && pressedEarly) || !asked) return;
     void files.answer(asked.tabId, asked.job, asked.question.id, chosen);
   }
 
+  function onbuttondown(e: MouseEvent) {
+    pressedEarly = performance.now() < quietUntil;
+    // the press would move the focus there, and the next Enter would take that answer
+    if (pressedEarly) e.preventDefault();
+  }
+
   function onkeydown(e: KeyboardEvent) {
-    if (holdKeys && performance.now() < quietUntil) {
+    const takes = e.key === "Enter" || e.key === " ";
+    const onSkip = takes && !holdKeys && e.target === skipButton();
+    if (takes && e.repeat) {
+      // a held Enter or space must not answer one question after the other
+      e.preventDefault();
+    } else if (performance.now() < quietUntil && !onSkip) {
       // typed for what was there before ("Tab, Tab" for completion would reach "Replace all")
       e.preventDefault();
       e.stopPropagation();
@@ -86,9 +102,6 @@
       // vim and friends use it all the time: it must not decide anything about a transfer
       e.preventDefault();
       e.stopPropagation();
-    } else if (e.key === "Enter" && e.repeat) {
-      // a held Enter must not answer one question after the other
-      e.preventDefault();
     } else if (e.key === "Tab") {
       // keep the focus inside; from the dialog itself, Tab reaches Skip first
       e.preventDefault();
@@ -127,7 +140,13 @@
       <p class="detail" id="{uid}-detail">{titleOf(asked.tabId)} · {asked.label}</p>
       <div class="answers">
         {#each ANSWERS as [chosen, label] (chosen)}
-          <button type="button" class="btn" data-answer={chosen} onclick={(e) => answer(e, chosen)}>
+          <button
+            type="button"
+            class="btn"
+            data-answer={chosen}
+            onmousedown={onbuttondown}
+            onclick={(e) => answer(e, chosen)}
+          >
             {label}
           </button>
         {/each}
