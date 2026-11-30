@@ -979,6 +979,41 @@ Not run here: the live SSH container tests (CI job `rust`), the RDP tests that n
 
 Still unverified after the release: installing an update through the app on any platform (it runs with the release after v0.4.0, checks D and G), M13 check 4 on macOS and Linux (F), the earlier owner checks (H), tests on macOS, the fork pull request check of M11 row 73 and performance for 0.4.0.
 
+## v0.5.0 owner checks
+
+### File panel on macOS and Linux (M16)
+
+Asked at the start of M17 (2026-11-30), so that a defect can still be fixed before the release. Not run yet.
+
+**Installers:** release dry run [46388758942](https://github.com/benjo-code/fernjo/actions/runs/46388758942) of commit `3fe260c`, kept until 2026-12-07 (download on the run page, or `gh run download 46388758942 -p 'installers-*'`). The files still carry the version number 0.4.0 but contain the file panel. They are unsigned, like a release.
+
+**Start it with a scratch data folder.** Quit any running fernjo first (a second start only wakes the running one). Do not tick "Unlock automatically on this device" in this run (it would write a real keychain item).
+
+- macOS (`installers-macos-x64` for an Intel Mac, `installers-macos-arm64` for Apple Silicon), in the folder of the download:
+
+  ```bash
+  tar -xzf fernjo_0.4.0_*.app.tar.gz
+  xattr -dr com.apple.quarantine fernjo.app
+  FERNJO_DATA_DIR="$HOME/fernjo-m17" ./fernjo.app/Contents/MacOS/fernjo
+  ```
+
+- Linux (`installers-linux`):
+
+  ```bash
+  chmod +x fernjo_*.AppImage
+  FERNJO_DATA_DIR="$HOME/fernjo-m17" ./fernjo_0.4.0_amd64.AppImage
+  ```
+
+**Steps** (from the roadmap block "Open manual checks (owner)"; use made-up files only, and a real SSH server):
+
+1. Open an SSH tab, press "Files" (also Ctrl+Shift+E, Cmd+E on macOS, with the terminal focused); the panel opens at the home folder. Open folders, Up, a breadcrumb step, a typed path, Refresh, F5 and Ctrl+R in the list (the app must not reload). Also press F5 and Ctrl+R in the connection tree, while renaming a node, in Settings and with nothing focused (no reload), Ctrl+R in the terminal (the shell's history search), and Ctrl+Shift+R (Cmd+R on macOS) in a focused terminal (no reload).
+2. Upload files and a folder with "Upload…"; download a file and a folder into an empty local folder and compare checksums on both ends (`sha256sum`, `shasum -a 256`, `Get-FileHash`). Upload and download the same file again and answer the question (Skip, Replace). New folder, rename, delete (with a folder).
+3. Cancel a large upload and a large download: no `.fernjo-part` stays on either side. Type in the terminal during a transfer. Close the tab with a running transfer (it asks), quit the app during one, disconnect the network during one (an error, no frozen panel).
+4. Drag a file and a folder from the file manager (Explorer, Finder, Dolphin or Files) onto the panel: they upload into the shown folder. Drop onto the terminal, the sidebar and just beside the panel: nothing happens. Drop position, which only this check can prove on macOS and Linux: drop close to each edge of the panel, inside and outside, also after resizing the panel and on a screen with another scale factor; on Windows also at 150 % display scale.
+5. The panel at 900x600 and 1280x800 in light and dark; a folder with several thousand entries scrolls and selects smoothly (measured in headless Chromium only). On macOS the delete key goes up in the list; Delete is in the context menu (or fn+Delete).
+
+Report the result per platform. Afterwards delete the scratch folder `$HOME/fernjo-m17`.
+
 ## v0.1.0 security review
 
 Review date: 2026-11-18 (Windows 11; CI dry-run installers of run `44205574554`, PR #10). The checks of Steps 1-4 ran on `target/release/fernjo.exe` built from commit `1bc2762` (built after the last commit that touched `src-tauri`, `crates` or `ui`). The fix commits of this review (`64aa818`, `6648cff`, `5791506`) and the later import fixes (`36c3be0`, `de2a615`, `c809677`) post-date that binary; the real-app checks were not repeated on a rebuild, so they say nothing about those changes (the code fixes have their own tests). Every check below records its command, its result and the date. Real-app checks ran with a scratch `FERNJO_DATA_DIR`; the owner's real data folder was not read, printed or modified, and "Unlock automatically on this device" was never ticked.

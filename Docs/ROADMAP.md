@@ -824,7 +824,7 @@ Goal: An open SSH tab can show the remote files next to the terminal, and the ow
 Goal: v0.5.0 is only released after an independent security check of what changed since v0.4.0 and a written go or no-go verdict; the milestone prepares the release and does not perform it.
 
 **Tasks**
-- [ ] Update the threat model for what v0.5.0 adds (the mRemoteNG export (a file that can hold passwords) and SFTP transfers): what touches secrets, the data folder, the network and the webview, and what a hostile peer, server, feed, file or other local process can do; record it in `Docs/DECISIONS.md`
+- [x] Update the threat model for what v0.5.0 adds (the mRemoteNG export (a file that can hold passwords) and SFTP transfers): what touches secrets, the data folder, the network and the webview, and what a hostile peer, server, feed, file or other local process can do; record it in `Docs/DECISIONS.md`
 - [ ] Independent review per changed area, each by a reviewer that has not seen the others’ findings: the mRemoteNG export (what a file with passwords leaks, master password handling, export target, escaping of hostile names), SFTP (untrusted names and listings, local path trust, memory bounds), the AppImage menu entry of M14.1 (what it writes below the home folder), the session manager and IPC, and the webview surface
 - [ ] `/security-review` of the whole diff since v0.4.0, and a dependency check: `cargo deny check`, `pnpm audit --prod`, open Dependabot and CodeQL alerts, `tools/check-workflows.sh`
 - [ ] Triage every finding in `Docs/release-checklist.md` (severity, disposition, evidence): fix all High and Medium findings, fix or have the owner accept each Low with the reason recorded in `Docs/DECISIONS.md`
