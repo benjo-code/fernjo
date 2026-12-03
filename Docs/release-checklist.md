@@ -1319,6 +1319,41 @@ Date 2026-11-30. Branch `feature/m17-security-gate-v0.5.0`, pull request #80 to 
 | Owner checks | Run and passed on 2026-11-30: the file panel on macOS and Linux, the forged drop on macOS, the update run on all three. The others are deferred by the owner (known gaps) |
 | **Overall** | **Go** for releasing v0.5.0 with the known gaps above, on the owner's instruction. An update of the released v0.4.0 has never run |
 
+## v0.5.0 result
+
+Date 2026-12-03. Branch `release/v0.5.0` from `dev` (`dded1e7`); plan `Docs/superpowers/plans/2026-12-03-release-v0.5.0.md` (no design document of its own: the requirements are "v0.5.0 readiness" above, `CLAUDE.md` "Releases" and the release entry in `Docs/roadmap.json`). The commands ran on the planning commit `9660f3f` plus the release edits: version `0.5.0` in `Cargo.toml` (with the nine fernjo packages in `Cargo.lock`), `package.json` and both hub deploy files, `[0.5.0]` in `CHANGELOG.md`, the status and the "not part of v0.4.0" notes in `README.md` and `SECURITY.md`, the hub tag in `Docs/hub.md`, and release `0.5.0` done in the roadmap. This section is written before the release and records what was run; the signing, the publication and the update from an installed v0.4.0 are **not yet run**.
+
+| Command | Where | Result |
+|---|---|---|
+| `bash tools/check-release-version.sh v0.5.0` | Windows dev machine | exit 0, "version 0.5.0 matches Cargo.toml, package.json, compose.yaml and fernjo-hub.container" |
+| `cargo fmt --all --check` | Windows dev machine, native | exit 0 |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | Windows dev machine | exit 0 |
+| `cargo clippy -p fernjo-app --lib --bins --locked -- -D warnings` | Windows dev machine | exit 0 |
+| `cargo build --workspace --locked` | Windows dev machine | exit 0 |
+| `cargo test --workspace --locked` with the SSH test container | Windows dev machine | exit 0: 1741 passed, 0 failed, 3 ignored (56 result lines; the same numbers as the readiness run) |
+| `pnpm install --frozen-lockfile` | Windows dev machine | exit 0 |
+| `pnpm test` | Windows dev machine | 71 files, 1041 tests passed |
+| `pnpm lint` | Windows dev machine | 297 files, 0 errors, 0 warnings |
+| `pnpm audit --prod` | Windows dev machine | no known vulnerabilities |
+| `cargo deny check` | Windows dev machine | `advisories ok, bans ok, licenses ok, sources ok` |
+| `bash tools/check-workflows.sh` | Git Bash on the dev machine | exit 0 |
+| `bash tools/test-release-scripts.sh` | Git Bash on the dev machine | 164/164 passed (one further check skips there: `chmod 000` has no effect) |
+| `dotnet run tools/roadmap.cs -- check` | Windows dev machine | valid and up to date |
+| gitleaks 8.30.1 `detect` | container | 79 commits scanned, no leaks |
+
+Not run here: the RDP tests that need a host (they skip without `FERNJO_TEST_RDP_ADDR`, also in CI) and the Unix-only Rust code (CI job `rust`). The SSH container was started with `tools/ssh-test-server.sh` for the test run and removed afterwards (`docker ps` shows no container).
+
+**Delta check.** Since the evidence of "v0.5.0 readiness" (`a1663cd`, pull request #80) the branch differs only by the planning commit and by the release edits above, and `dev` carries one further change from pull request #81: `tools/ssh-test-server.sh` (the test server's anonymous volume; no installer or app file contains it). No code file changed. Open code-scanning alerts: 0. Open Dependabot alerts: one, `glib` (GHSA-wrw7-89jp-8q8g, accepted since M0). `Cargo.lock` differs from `dev` by exactly nine `version = "0.4.0"` to `"0.5.0"` lines (`git diff` treats the file as binary, use `--text`). The feed notes read from `CHANGELOG.md` (`sectionNotes` of `tools/write-latest-json.mjs`) are 1746 bytes, under the 16 KiB cap.
+
+**Known gaps.** The table of "v0.5.0 readiness" stands unchanged; Dependabot pull requests #76 to #79 stay held by the owner until after the release (open: #76, #77, #78, #79).
+
+| Area | Verdict |
+|---|---|
+| Gate commands | Go: all green, test counts equal to the readiness run |
+| Delta since the readiness evidence | Go: documents, version files, deploy files and one test helper |
+| Signing, publication, assets, attestations, hub image | Not yet run |
+| Update of an installed, released v0.4.0 (real feed, real key, GitHub) | Not yet run: owner check after publishing |
+
 ## v0.1.0 security review
 
 Review date: 2026-11-18 (Windows 11; CI dry-run installers of run `44205574554`, PR #10). The checks of Steps 1-4 ran on `target/release/fernjo.exe` built from commit `1bc2762` (built after the last commit that touched `src-tauri`, `crates` or `ui`). The fix commits of this review (`64aa818`, `6648cff`, `5791506`) and the later import fixes (`36c3be0`, `de2a615`, `c809677`) post-date that binary; the real-app checks were not repeated on a rebuild, so they say nothing about those changes (the code fixes have their own tests). Every check below records its command, its result and the date. Real-app checks ran with a scratch `FERNJO_DATA_DIR`; the owner's real data folder was not read, printed or modified, and "Unlock automatically on this device" was never ticked.
