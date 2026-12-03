@@ -1,22 +1,52 @@
 <script lang="ts">
   import { tick } from "svelte";
+  import type { FilesStore } from "../files.svelte";
   import type { SessionStore, Tab } from "../sessions.svelte";
+  import { isMac, shortcutFor, shortcutKeys } from "../shortcuts";
   import type { Protocol } from "../types";
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import Icon from "./Icon.svelte";
   import Lamp from "./Lamp.svelte";
+  import TransferMark from "./TransferMark.svelte";
 
   let {
     sessions,
     protocolOf = () => "ssh",
     onreconnectall = () => {},
+    filesEnabled = false,
+    filesOpen = false,
+    onfiles = () => {},
+    files,
+    mac = isMac(),
   }: {
     sessions: SessionStore;
     /** The protocol of the connection behind a tab (decides the icon). */
     protocolOf?: (nodeId: string) => Protocol;
     /** Connects the restored tabs; the app supplies the vault question. */
     onreconnectall?: () => void | Promise<void>;
+    /** The tab in front has a file panel to show or hide. */
+    filesEnabled?: boolean;
+    filesOpen?: boolean;
+    onfiles?: () => void;
+    /** Knows whether closing a tab would stop transfers, and which tabs need a look at them. */
+    files?: FilesStore;
+    mac?: boolean;
   } = $props();
+
+  const closeDetail = $derived(
+    sessions.closeRequest && files?.unfinished(sessions.closeRequest.id)
+      ? "The session ends. Transfers that are not finished are stopped."
+      : "The session ends.",
+  );
+
+  const filesHint = $derived(
+    `Show or hide files (${shortcutKeys(shortcutFor("toggleFiles")!, mac)})`,
+  );
+
+  // The panel of the tab in front shows its transfers itself while it is open.
+  const hidden = $derived(
+    !filesOpen && sessions.activeId !== null ? (files?.attention(sessions.activeId) ?? null) : null,
+  );
 
   const DRAG_THRESHOLD = 4;
 
@@ -171,6 +201,7 @@
       {@const active = tab.id === sessions.activeId}
       {@const mark = markFor(tab)}
       {@const text = caption(tab)}
+      {@const transfers = files?.attention(tab.id) ?? null}
       <div
         class="tab"
         class:active
@@ -207,6 +238,7 @@
               <Icon name="clipboard" size={12} />
             </span>
           {/if}
+          {#if transfers}<TransferMark state={transfers} />{/if}
           {#if text}<span class="caption">{text}</span>{/if}
         </button>
         {#if tab.state === "disconnected"}
@@ -233,10 +265,10 @@
     {/each}
   </div>
   {#if sessions.restoredDisconnected > 0}
-    <div class="all">
+    <div class="end">
       <button
         type="button"
-        class="reconnect-all"
+        class="labelled"
         aria-label="Reconnect all restored tabs"
         title="Connect every restored tab"
         onclick={() => void onreconnectall()}
@@ -246,12 +278,26 @@
       </button>
     </div>
   {/if}
+  <div class="end">
+    <button
+      type="button"
+      class="labelled"
+      aria-pressed={filesOpen}
+      disabled={!filesEnabled}
+      title={filesHint}
+      onclick={onfiles}
+    >
+      <Icon name="folder" size={12} />
+      Files
+      {#if hidden}<TransferMark state={hidden} />{/if}
+    </button>
+  </div>
 </div>
 
 {#if sessions.closeRequest}
   <ConfirmDialog
     title={`Close “${sessions.closeRequest.title}”?`}
-    detail="The session ends."
+    detail={closeDetail}
     confirmLabel="Close"
     onConfirm={() => sessions.confirmClose()}
     onCancel={() => sessions.cancelClose()}
@@ -265,7 +311,7 @@
     min-width: 0;
   }
 
-  .all {
+  .end {
     display: flex;
     flex: none;
     align-items: center;
@@ -274,7 +320,7 @@
     border-bottom: 1px solid var(--color-border);
   }
 
-  .reconnect-all {
+  .labelled {
     display: flex;
     align-items: center;
     gap: var(--space-2);
@@ -289,11 +335,22 @@
     cursor: default;
   }
 
-  .reconnect-all:hover {
+  .labelled:hover {
     background: var(--color-hover);
   }
 
-  .reconnect-all:focus-visible {
+  /* the panel is open: the selection's grey, never the yellow key */
+  .labelled[aria-pressed="true"] {
+    background: var(--color-selection);
+  }
+
+  .labelled:disabled {
+    border-color: var(--color-border);
+    background: transparent;
+    color: var(--color-text-muted);
+  }
+
+  .labelled:focus-visible {
     outline: 1px solid var(--color-focus);
     outline-offset: 2px;
   }

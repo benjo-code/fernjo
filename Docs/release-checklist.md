@@ -550,11 +550,11 @@ Re-run on 2026-11-27 after the final review fixes, same setup: `cargo fmt --all 
 
 1. GitHub: create the Environment `release-signing` with a required reviewer and the deployment tag policy `v*` **before the first tag**, then add the secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` to it (GitHub creates a missing environment without protection). Verify: `gh api repos/benjo-code/fernjo/environments/release-signing` shows the protection rule and the tag policy. **Done 2026-11-27:** that call shows a required reviewer (self-review allowed) and a deployment policy for the tag pattern `v*`; `gh secret list --env release-signing` names both secrets and the repository has none of its own. Administrators can still bypass the rules (`can_admins_bypass`).
 2. The pull request dry run of `release.yml` (build jobs green, `sign`, `verify-signatures` and `publish` skipped, the macOS `.app.tar.gz` step and the collect step succeed); the run id goes into the roadmap evidence. **Done 2026-11-27:** run 46006685505 on pull request 62.
-3. The first signed release run (v0.4.0): `sign` accepts key and password, `verify-signatures` passes, `latest.json` is attached to the draft (`gh release view vX.Y.Z --json assets`). Nothing proves signing before then.
+3. The first signed release run (v0.4.0): `sign` accepts key and password, `verify-signatures` passes, `latest.json` is attached to the draft (`gh release view vX.Y.Z --json assets`). Nothing proves signing before then. **Done 2026-11-28:** release run 46126735152, see "v0.4.0 result", "Release".
 4. Real-app capability check in a `pnpm tauri build --no-bundle` binary with a scratch `FERNJO_DATA_DIR` and the DevTools-port recipe in `CLAUDE.md`: tree loads, an SSH session from `tools/ssh-test-server.sh` opens and terminal data arrives, `sync-status` and `update-status` events arrive, remote desktop full screen toggles. **Done 2026-11-27 (owner, Windows):** by hand with the installer of dry run 46013300816 and a scratch `FERNJO_DATA_DIR` instead of the DevTools-port recipe: tree, SSH session with `seq 1 200000`, `vault-status` after the idle auto-lock and remote desktop full screen worked as expected. `sync-status` and `update-status` were not observed themselves (same permission as `vault-status`); macOS and Linux not run.
-5. **Deferred (owner, 2026-11-27) to the release after v0.4.0, with the real feed; part of that release's acceptance in the roadmap.** An update through the window on Windows, macOS and a Linux AppImage (optional earlier check against a local test feed: steps in "Update check against a local test feed" below; the HTTP feed is accepted because the merge file `tools/update-test.conf.json` sets `dangerousInsecureTransportProtocol`, not because of the cargo feature `update-test-hooks`): the app closes, the new version starts, `connections.json`, the vault and `settings.json` are untouched, Windows asks for no administrator rights, no SmartScreen or Gatekeeper warning for the updated app.
+5. **Deferred (owner, 2026-11-27) to the release after v0.4.0, with the real feed; part of that release's acceptance in the roadmap.** An update through the window on Windows, macOS and a Linux AppImage (optional earlier check against a local test feed: steps in "Update check against a local test feed" below; the HTTP feed is accepted because the merge file `tools/update-test.conf.json` sets `dangerousInsecureTransportProtocol`, not because of the cargo feature `update-test-hooks`): the app closes, the new version starts, `connections.json`, the vault and `settings.json` are untouched, Windows asks for no administrator rights, no SmartScreen or Gatekeeper warning for the updated app. **With a local feed passed on 2026-11-30** ("v0.5.0 update run"); the real feed stays with the release acceptance.
 6. **Deferred like check 5.** A `.deb` install and a read-only AppImage location offer the release page and install nothing.
-7. **Deferred like check 5** (the window needs an offered version). Visual look of the update window, progress bar and sidebar marker in the real app (WebView2, WebKit) at 1280x800, light and dark.
+7. **Deferred like check 5** (the window needs an offered version). Visual look of the update window, progress bar and sidebar marker in the real app (WebView2, WebKit) at 1280x800, light and dark. **Passed 2026-11-30** ("v0.5.0 update run", owner report, no screenshots).
 
 ### Update check against a local test feed (optional, for owner check 5)
 
@@ -664,11 +664,11 @@ Four independent reviewers (fresh, read-only, each with only its own brief: the 
 | 93 | Webview tests | **The capability guard tests miss TOML files, subfolders and inline capabilities** (W5). The shipped configuration is correct. | Low → Low | fix | `eb13690`; the tests of `tauri_conf.rs` fail on a TOML capability, a subfolder, an inline capability and a multi-line `default` feature |
 | 94 | Documentation | **The privacy statement says less than the app does** (P1): a check is a chain of requests to two GitHub hosts with the usual headers, the operating system may contact a certificate authority, the WebView2 measurement predates the updater, and "the same release" is not enforced. | Low → Low | fix | `238242a`, `3f9b53f`; checked against the redirect chain of a real release URL (github.com, then release-assets.githubusercontent.com) |
 | 95 | Documentation | **The release note does not say that checks are on by default** (P4). | Low → Low | fix | `c6d2c48`; read against the defaults |
-| 96 | Release pipeline | **Release builds restore build caches** (K3, with R's detail): code run by CI on `dev` can leave something in a cache that a later tag build compiles into the signed files. | known → Low | fix: no restored cache on tag builds | `7caa948`; `release_builds_restore_no_cache_on_a_tag`. A tag build without cache has not run yet |
+| 96 | Release pipeline | **Release builds restore build caches** (K3, with R's detail): code run by CI on `dev` can leave something in a cache that a later tag build compiles into the signed files. | known → Low | fix: no restored cache on tag builds | `7caa948`; `release_builds_restore_no_cache_on_a_tag`. First run without cache on the v0.4.0 tag (2026-11-28, run 46126735152) |
 | 97 | Release pipeline | **`sign` signs whatever `build` produced** (K3, the rest): a hostile build dependency ends up signed. | known → Low | owner: inherent in signing after building; pinned lock files, `cargo deny` and reviewed updates stand in front | accepted by the owner 2026-11-27 |
 | 98 | Release pipeline | **`publish` does not check that it attaches what was signed, nor what else the draft holds** (R2): a swapped unsigned installer (`.dmg`, `.deb`) or a stray draft file would become immutable. Needs code running in the release run. | Low → Low | owner: new steps in jobs that have never run could cost the v0.4.0 version number; proposed for after v0.4.0 | accepted by the owner 2026-11-27 for v0.4.0; fix on the backlog |
 | 99 | Repository | **The secret scan does not see a committed update signing key** (R3; reproduced with the test key). | Low → Low | fix | `63a5006`; gitleaks 8.30.1: five forms of the test key missed before, all found after; history still clean |
-| 100 | Repository settings | **`rust (windows)` is not a required check** on `dev` or `main` (R4). | Low → Low | owner (GitHub setting) | required on `dev` since 2026-11-27 (set by the owner, read back); on `main` with the release |
+| 100 | Repository settings | **`rust (windows)` is not a required check** on `dev` or `main` (R4). | Low → Low | owner (GitHub setting) | required on `dev` since 2026-11-27 (set by the owner, read back) and on `main` since 2026-11-28 (set on the owner's yes, read back) |
 | 101 | Documentation | **The fork rule of M11 row 73 holds only for forks that leave the workflow alone** (R5, K8): what stands in the way is the approval setting for fork runs. | Low → Low | fix (record it) | `cc7a190`; recorded in `Docs/DECISIONS.md` |
 | 102 | Repository settings | **No creation rule for `v*` tags** (K11): anyone with write access (today one person) can push a release tag; the key stays behind the environment's reviewer. | known → Low | owner (GitHub setting) | accepted by the owner 2026-11-27 |
 | 103 | Updater | **The download cap overshoots by a read slice** (K2; confirmed not worse). | known → Low | owner: bounded; changing it means changing the plugin | accepted by the owner 2026-11-27 |
@@ -733,9 +733,9 @@ Asked at the start of M14 (2026-11-27). Results are recorded under each check.
 |---|---|---|
 | A | Key copy check (below) | run now; **passed** (2026-11-27) |
 | B | Cmd+Q on the Mac (below) | run 2026-11-27: failed on v0.3.1 (row 105); fixed, **re-check passed**; the rest of the row accepted |
-| C | "Check now" right after the v0.4.0 release on Windows, macOS and Linux (fix check 4) | run at the release |
+| C | "Check now" right after the v0.4.0 release on Windows, macOS and Linux (fix check 4) | run at the release; **passed** (2026-11-28) |
 | D | Fix checks 1 to 3 | deferred to the release after v0.4.0 |
-| E | M13 check 3: the first signed release run | run at the release (it cannot run earlier) |
+| E | M13 check 3: the first signed release run | run at the release (it cannot run earlier); **passed** (2026-11-28) |
 | F | M13 check 4 on macOS and Linux (capability in the real app) | deferred |
 | G | M13 checks 5 to 7 | stay deferred to the release after v0.4.0 |
 | H | Earlier open checks: M7, M8 and M10 (roadmap blocks "Open manual checks (owner)"), and what "v0.3.1 result" lists as still unverified | deferred |
@@ -746,7 +746,9 @@ Asked at the start of M14 (2026-11-27). Results are recorded under each check.
 gh api -X POST repos/benjo-code/fernjo/branches/dev/protection/required_status_checks/contexts -f "contexts[]=rust (windows)"
 ```
 
-The same command with `branches/main/` belongs to the release, once `main` holds the job; set earlier it would block a hotfix of v0.3.x.
+The same command with `branches/main/` belongs to the release, once `main` holds the job; set earlier it would block a hotfix of v0.3.x. **Done 2026-11-28** (on the owner's yes; the contexts read back are `roadmap`, `rust`, `ui`, `tauri-build`, `cargo-deny`, `workflows` and `rust (windows)`).
+
+**Results of C and E (2026-11-28).** C: the owner installed the published v0.4.0 and reports that "everything worked as expected"; asked back, this covers Windows, macOS and Linux (the AppImage), each showing "You have the latest version.". Steps, machines and the macOS build were not itemised, and it was not independently verified. E: "v0.4.0 result", "Release".
 
 ### Cmd+Q on the Mac (installed v0.3.x)
 
@@ -764,14 +766,14 @@ Report each of the two with yes or no.
 3. Open it again without connecting and press Cmd+Q: it quits at once.
 4. In a text field (the quick connect field), Cmd+C and Cmd+V still copy and paste, and the menu bar still has Edit and Window.
 
-### Checks for the fixes (not run)
+### Checks for the fixes (1 not run; 2 and 3 passed on 2026-11-30)
 
-A newer release than v0.4.0 is needed for the install itself, so checks 1 to 3 run at the release after v0.4.0, or earlier with the local test feed ("Update check against a local test feed" below).
+A newer release than v0.4.0 is needed for the install itself, so checks 1 to 3 run at the release after v0.4.0, or earlier with the local test feed ("Update check against a local test feed" below). Checks 2 and 3 passed in the "v0.5.0 update run" (rebuilt versions, local feed).
 
 1. **Failed install on Windows (rows 82, 84):** make the setup fail to start (for example block it with the virus scanner, or deny it with an application control policy) and install an update with a session connected. Expected: the window stays visible, shows "The update could not be installed.", the tabs come back disconnected with Reconnect, and starting fernjo again only brings that window to the front.
 2. **Sessions connected at the end of a download (row 87):** expected: no dialog opens by itself; "Restart to update" asks "Install update?".
 3. **Linux AppImage (row 92):** the AppImage offers "Update and restart", not the release page.
-4. **Right after the v0.4.0 release, on Windows, macOS and Linux (row 83):** in the installed v0.4.0, Settings, "Updates", "Check now". Expected: "up to date". "Could not reach the update server" on one platform means that platform cannot update itself and needs a fix before users rely on it.
+4. **Right after the v0.4.0 release, on Windows, macOS and Linux (row 83):** in the installed v0.4.0, Settings, "Updates", "Check now". Expected: "up to date". "Could not reach the update server" on one platform means that platform cannot update itself and needs a fix before users rely on it. **Done 2026-11-28:** passed on all three (check C above).
 
 ### Key copy check
 
@@ -935,9 +937,9 @@ Not run here: the live SSH container tests (CI job `rust`), the RDP tests that n
 
 | Gap | Disposition |
 |---|---|
-| The `release-signing` secrets on GitHub, the job wiring, and the draft, attestation, upload and publish steps | Not yet run; first on the release run (check E). A failure leaves a draft; a workflow fix needs a new tag |
-| A tag build without cache (row 96) | Not yet run; the first is the release (job timeout 60 minutes) |
-| "Check now" against GitHub from the installed v0.4.0, macOS included (row 83) | Not yet run: check C, right after the release |
+| The `release-signing` secrets on GitHub, the job wiring, and the draft, attestation, upload and publish steps | Done: first run on the release run of 2026-11-28 without a rerun (see "Release" below) |
+| A tag build without cache (row 96) | Done: the four builds took about 10 to 12 minutes (job timeout 60) |
+| "Check now" against GitHub from the installed v0.4.0, macOS included (row 83) | Done: check C passed (owner, 2026-11-28) |
 | Installing an update through the app on Windows, macOS and Linux, the real window, the failed-install and second-click behaviour (rows 82, 84, 87, 92) | Not run in a real app; checks D and G deferred to the release after v0.4.0 (CHANGELOG says the install is untried) |
 | Quit from the Dock, log out and shutdown on macOS (rest of row 105) | Without a question; accepted by the owner, on the backlog |
 | Tests on macOS | None: macOS code is compiled by the release builds only |
@@ -945,7 +947,7 @@ Not run here: the live SSH container tests (CI job `rust`), the RDP tests that n
 | Earlier open checks (M7, M8, M10, and "v0.3.1 result", still unverified) | Deferred (check H) |
 | The fork pull request check of M11 row 73 (see row 101) | Not run |
 | Performance not re-measured since v0.1.1 | Not re-run; CHANGELOG and README claim no number for 0.4.0 |
-| `rust (windows)` as a required check on `main` (row 100) | Set on `dev`; `main` after the release |
+| `rust (windows)` as a required check on `main` (row 100) | Done: required on `dev` and `main` (2026-11-28) |
 | Accepted findings: rows 86, 91, 97, 98, 102, 103, 104, 106, 107, 108 | Accepted by the owner 2026-11-27 (`Docs/DECISIONS.md`) |
 | Earlier accepted items: administrators can bypass the signing environment, unsigned installers, `glib` Dependabot alert | Accepted |
 
@@ -954,13 +956,403 @@ Not run here: the live SSH container tests (CI job `rust`), the RDP tests that n
 | Area | Verdict | Reasoning |
 |---|---|---|
 | Security review | Go | No High or Medium open (see "v0.4.0 readiness"); the only code in the delta is a test script; 0 open code-scanning alerts, gitleaks clean |
-| Installers | Not yet run | Judged by the dry run of the release pull request |
+| Installers | Go | The dry run of the release pull request passed; the release run then built, smoke-tested, attested and published them (see "Release" below) |
 | Docs | Go | README, CHANGELOG, `Docs/hub.md`, `SECURITY.md` and the roadmap match the release; statements about the published files become true with the release |
 | Performance | Not re-run | No claim is made for v0.4.0 |
 | Repository settings | Go | As read back in "v0.4.0 release pipeline rehearsal"; checked again before the tag |
-| Signing, publishing, assets, check C | Not yet run | They need the tag |
+| Signing, publishing, assets, check C | Done after the tag | See "Release" below |
 
 **Overall: no unfixed High or Medium finding and no blocker for v0.4.0 from the checks run here. The pull request to `main` and the tag wait for the owner's instruction.**
+
+**Release (2026-11-28, on the owner's instructions: yes to the pull request after the gate report, yes to the tag and the back-merge at Stop B).** Times are GitHub's (UTC).
+
+- Release PR [#66](https://github.com/benjo-code/fernjo/pull/66) (`release/v0.4.0`, head `4ff8af1`) merged into `main` with a merge commit, `80085d2` (parents `14469ed` and `4ff8af1`; same content as the branch head). All checks passed: `roadmap`, `rust` (1393 passed, 3 ignored), `rust (windows)` (1365 passed, 3 ignored), `ui`, `tauri-build`, `cargo-deny`, `workflows`, CodeQL `analyze` for `actions`, `javascript-typescript` and `rust` and the `CodeQL` result (0 open alerts, nothing dismissed). Release dry run [46123714305](https://github.com/benjo-code/fernjo/actions/runs/46123714305): "Check the binary for build paths" and the installer smoke test `success` on all four app builds, both hub image builds passed; `sign`, `verify update signatures`, `publish` and the hub image push skipped by design. GitHub deleted the remote release branch on merge. `CI`, `Roadmap` and `CodeQL` then passed on `80085d2` on `main` (runs 46125204073, 46125204098, 46125204047).
+- Tag `v0.4.0` on `80085d2` (`git ls-remote` shows the same hash), then the draft release at once with the short hand-written notes (they differ from the plan's text in one point: a copy in a folder fernjo cannot write to is named next to the `.deb` install as not updating itself).
+- `release.yml` run [46126735152](https://github.com/benjo-code/fernjo/actions/runs/46126735152), first attempt, all `success`: the four app builds (cache step skipped; build paths and smoke tests passed), both hub image builds, `hub image (push)`, `sign update files` (the owner approved the `release-signing` deployment), `verify update signatures` and `publish`. This was the first run of signing, signature verification, `latest.json` and a tag build without cache.
+- [v0.4.0](https://github.com/benjo-code/fernjo/releases/tag/v0.4.0), published 2026-11-28T08:52:37Z: not a draft or prerelease, marked latest, immutable, 13 assets (`fernjo_0.4.0_x64-setup.exe`, `fernjo_0.4.0_aarch64.app.tar.gz`, `fernjo_0.4.0_x64.app.tar.gz` and `fernjo_0.4.0_amd64.AppImage`, each with its `.sig`; `fernjo_0.4.0_aarch64.dmg`, `fernjo_0.4.0_x64.dmg`, `fernjo_0.4.0_amd64.deb`, `latest.json`, `SHA256SUMS`).
+- Downloaded into an empty folder: `sha256sum -c SHA256SUMS` 12 times `OK`; `bash tools/verify-installers.sh 0.4.0 --release <dir>` exit 0; `node tools/write-latest-json.mjs --check 0.4.0 <dir>` matches; the feed's `notes` equal the whole CHANGELOG section. `releases/latest/download/latest.json` is byte-identical to the asset and each of its four URLs answers 200; `cargo test -p fernjo-app --test updater_feed --locked -- --ignored the_real_release_host_is_reached_over_https` 1 passed (Linux build container).
+- Signatures: `verify_update_signature` with the shipped `src-tauri/tauri.conf.json` and `--app-version 0.4.0` printed `signature ok` for all four signed files; the control with `--app-version 0.3.1` exits 1.
+- Provenance: `gh attestation verify <file> --repo benjo-code/fernjo --signer-workflow benjo-code/fernjo/.github/workflows/release.yml --source-ref refs/tags/v0.4.0` exit 0 on all 12 files other than `SHA256SUMS`, `latest.json` included; with `refs/tags/v9.9.9` exit 1 (setup and `latest.json`).
+- Hub image: `ghcr.io/benjo-code/fernjo-hub` `0.4.0`, `0.4` and `latest` have one digest, `sha256:efc900b69cb838ba4ccbdb5b7a310ff9b9bbeca405c9eb1a0c4d9074f81cc6b1`, with `linux/amd64` and `linux/arm64`; the same attestation check on `oci://…:0.4.0` exits 0 (control exit 1); `ENGINE=docker bash tools/smoke-hub-image.sh` on that image: `smoke: ok`.
+- Back-merge PR [#67](https://github.com/benjo-code/fernjo/pull/67) (`main` into `dev`) merged with a merge commit, `02950d2`; all its checks passed, `origin/main` is an ancestor of `origin/dev` and both held the same content.
+- Owner check C passed and `rust (windows)` is required on `main` ("v0.4.0 owner checks"). The owner also reported a blank icon in the dock and start menu on KDE Plasma (roadmap milestone 14.1) and asked for an online indicator for hosts (roadmap backlog).
+
+Still unverified after the release: installing an update through the app on any platform (it runs with the release after v0.4.0, checks D and G), M13 check 4 on macOS and Linux (F), the earlier owner checks (H), tests on macOS, the fork pull request check of M11 row 73 and performance for 0.4.0.
+
+## v0.5.0 security review
+
+### Checks (2026-11-30, at `3fe260c`)
+
+Windows dev machine unless another place is named. The commits made while the checks ran change documents only.
+
+| Check | Where | Result |
+|---|---|---|
+| `/security-review` over `v0.4.0..HEAD` (run by a fresh agent; `origin/HEAD` is `origin/main` = `v0.4.0` = `80085d2`) | dev machine | covered all 127 files of `git diff --name-only v0.4.0..HEAD`; no finding at the skill's reporting threshold (8 of 10); three Medium candidates below it, not refuted, taken into triage; 62 candidates examined and rejected, three of them borderline and taken along |
+| `cargo deny check` (cargo-deny 0.22.0) | dev machine, native | `advisories ok, bans ok, licenses ok, sources ok`; no new ignore |
+| `pnpm audit --prod` (pnpm 12.21.0) | dev machine | no known vulnerabilities |
+| `gh api "repos/benjo-code/fernjo/code-scanning/alerts?state=open"`, and for `ref=refs/pull/80/merge` | GitHub | 0 and 0 |
+| CodeQL on pull request 80 (`actions`, `javascript-typescript`, `rust`) | CI | passed, 0 results each |
+| `gh api "repos/benjo-code/fernjo/dependabot/alerts?state=open"` | GitHub | 1: `glib` GHSA-wrw7-89jp-8q8g (medium), accepted since M0 |
+| `bash tools/check-workflows.sh` | dev machine | exit 0 |
+| `bash tools/test-release-scripts.sh` | Git Bash on the dev machine; CI job `workflows` | 164/164 passed; job passed |
+| gitleaks 8.30.1 `detect` with `.gitleaks.toml` | container | **exit 1:** 80 commits scanned, 4 matches of `generic-api-key`, all in `crates/fernjo-import/tests/fixtures/mremoteng-1.76.20-vectors.json` (commit `83dd78f`): made-up texts under made-up passwords, encrypted by mRemoteNG 1.76.20. The file is not on the allowlist; no workflow runs gitleaks. Taken into triage |
+| `cargo test -p fernjo-app` | dev machine, native | 521 + 2 + 19 + 30 passed, 0 failed, 1 ignored; `command_table_covers_every_tauri_command`, `no_response_contains_a_secret` and `no_sftp_command_takes_a_local_path` among them. The tests that need the SSH container return early here and run in CI job `rust` |
+| The new commands in the no-secret guard, by reading `vault_commands.rs` | dev machine | in `table()`: `sftp_open`, `sftp_navigate`, `sftp_new_folder`, `sftp_rename`, `sftp_delete`, `sftp_upload_dropped`, `sftp_cancel`, `sftp_answer`, `sftp_clear_finished`. Exempt (they take an `AppHandle` for the dialog) and covered through their plain functions in `table()`: `sftp_download` (`sftp_download_to`), `sftp_upload` (`sftp_upload_paths`), `export_mremoteng` (`export_mremoteng_to`, whose entry also scans the written file) |
+| Secrets in files, logs, events and web storage, by reading and by searching the lines added since `v0.4.0` | dev machine | nothing secret reaches them: `fernjo-core`, `fernjo-sync`, `fernjo-vault`, `fernjo-fs`, `fernjo-hub`, the sync commands, `app_settings.rs` and `open_tabs.rs` are unchanged, so `connections.json`, `settings.json` and sync data gained no field; no added product line logs or writes web storage (the layout store keeps one more width); the SFTP commands take no secret, and job events, reports and errors carry file names and fixed sentences (upload report lines also the local path of a failed or renamed item); the export writes passwords only encrypted into the chosen file and returns the file name and a report |
+| Release script check fix (M17, first task) | Git Bash on the dev machine | before: `release_checks_survive_a_large_job_block` and `release_checks_do_not_pipe_from_a_block` failed (the first reproduces the random failure: the reader stops early and `pipefail` fails the check); after: 164/164; with `job_block` emptied, every check that failed before still fails; with `hub-image` removed from the `needs` of `publish`, `release_publish_waits_for_the_hub_image` fails |
+| CodeQL result check on pull request 80 at `c2d5ccf` | CI | failed on 2 new alerts, #249 and #250 (`rust/hard-coded-cryptographic-value`: a made-up password in `tests/export_plan.rs`); dismissed as "used in tests" on the owner's word (2026-11-30) |
+| gitleaks 8.30.1 `detect` again, after the fix of row 122 | container | 108 commits scanned, no leaks found |
+| Real-app look at the fixes of rows 120, 121, 127, 132 and 151 | dev machine: `pnpm tauri build --no-bundle` at `d0547f0`, scratch `FERNJO_DATA_DIR`, the DevTools port, window messages to the app's own windows, the SSH test container | results in the rows; the app and the container were stopped afterwards |
+
+### Findings
+
+Five independent reviewers (fresh, read-only, each with only its own brief: the M17 threat model, its files and questions, the severity scale and the known items) read `v0.4.0..HEAD` at `3fe260c`: **F1** SFTP against a hostile server (0 High, 1 Medium, 0 Low), **F2** SFTP local files (1 Medium, 3 Low), **F3** app side (1 Low), **F4** mRemoteNG export and import (1 Medium, 2 Low), **F5** web view and AppImage entry (1 Medium, 5 Low). **S** marks `/security-review` (three Medium candidates below its threshold), **G** the secret scan, **K** a known item that went to triage. No High was reported. Severity scale: High = secret disclosure, code execution, authentication or signature bypass, or data loss reachable by an adversary of the threat model; Medium = denial of service or integrity loss needing an unusual position, or a missing defence layer; Low = hardening, or needs local write access or a user mistake. Each finding was checked against the source before the ruling; rows 109 and 110 were also reproduced. Rows marked `fix` were fixed during the review. Every other row was put to the owner with a proposal and the remaining risk and answered on 2026-11-30 (`Docs/DECISIONS.md` "M17: owner decisions on the security review"); nothing was fixed or accepted before that answer. Rows 149 to 151 also describe the released v0.4.0 and were held out of the repository until then; row 152 came out of the second read of row 111.
+
+| # | area | finding | severity (reviewer → ruling) | decision | fixed in |
+|---|------|---------|----------|----------|----------|
+| 109 | SFTP, memory | **A server that answers requests it never read makes memory grow without limit** (F1). `russh-sftp` queues what is written without a bound and a reply completes a request whether or not it left; fernjo takes replies as its only back-pressure and accepts a handle of any length. Opening the panel is enough. Reproduced: a 64 MiB upload stayed in memory while the server had received 98 KB, and the job ended as done. | Medium → Medium | fix | `dc43e8c`, `d980f43`, `b909002`; `requests_the_server_never_reads_do_not_pile_up`, `requests_the_server_reads_too_slowly_do_not_pile_up`, `an_honest_server_with_many_requests_under_way_stays_connected`, `a_handle_longer_than_the_protocol_allows_ends_the_client`, `only_a_packet_that_left_whole_counts_as_sent`. Second read: the first version did not hold (it counted estimated bytes; a server reading as much as estimated grew it to 98 MB); the rework holds (at most about 16 MiB per tab) |
+| 110 | File drop | **The page can name local files through a drag it starts itself** (S, F3). A script in the web view makes an element draggable with a `file:` address; after one drag by the user, `sftp_upload_dropped` uploads that file. This contradicts "only a dialog or a drop names local files". Reproduced on Linux (WebKitGTK 2.50.4) with the same `wry` 0.57.2 handler in a virtual display: `/etc/hostname` arrived as a dropped file. Not tried on macOS or Windows. Needs script running in the page, for which no way is known. | Medium candidate and Low → Medium | fix: refuse a drag that started in the app (Linux). macOS: owner check, passed (2026-11-30) | `fc9fab6`, `d3d40a0`; `a_drop_of_a_drag_the_app_started_is_ignored`, `the_app_asks_linux_where_a_drag_began`, and on Linux a probe with `wry` and the app's own function (page drags refused, a drag from another program accepted). Second read: holds, also in the built app under X11 and Wayland; its two Lows (data of an earlier slow drag, weak pins) fixed afterwards (`d3d40a0`), checked by tests and the container probe under X11, not again in the built app. macOS: owner check passed (2026-11-30) |
+| 111 | SFTP, upload | **A replaced file keeps setuid, setgid and sticky, now on a file the uploader owns** (S, F2). Another account on the server prepares a mode 4755 file in a shared folder; after "Replace" it runs with the uploader's rights (root for a root login). The question shows neither owner nor mode. The mask was a recorded design call; this consequence was not named. Effect on a real server inferred, not run. | Medium and Medium → Medium | fix | `029e292`, `2eda458`; `setuid_setgid_and_sticky_are_not_carried_to_the_new_file`, `a_replacement_is_private_while_it_is_written`, `dropped_bits_crowd_out_no_failure`. Second read: holds; its report and test points fixed |
+| 112 | SFTP, delete | **A recursive delete can be redirected by a folder swapped for a link** (S). Delete walks first and then removes by path without looking at the parent folders again, so the window lasts until each removal, longer than "as long as the walk" in the recorded M16 limit. Another account on the server could make the user delete files elsewhere. | Medium → Medium | fix: narrow the window | `f88684e`, `33ad679`, `1615ac6`; the tests of `sftp_ops.rs` around a folder swapped for a link (among them `a_swap_just_before_the_folder_is_resolved_is_noticed`, `a_folder_is_asked_about_after_each_removal_is_there`, `a_folder_swapped_further_up_during_the_removals_costs_at_most_one`) and the OpenSSH container tests. Second read: the first version did not hold (4 of 5 real trials deleted outside the tree); the rework holds (200 of 200 files kept in 5 trials; a sweep of 16 delays lost at most one, and said so). What remains: a removal under way during a swap; a folder replaced by a real folder; on a server whose `realpath` follows no links, a folder further up swapped during the removals |
+| 113 | UI | **Keys typed for the shell can answer the overwrite question with "Replace all"** (F5). The dialog focuses no button, but Tab, Tab, Enter (typed as the question appears) lands on "Replace all"; a click already on its way answers at once. | Medium → Medium | fix | `54f8869`, `edbbb5f`, `9bf4586`; the keyboard tests of `OverwriteDialog.test.ts`. Second read: the first version still reached "Replace all" three ways; the rework holds, its three Lows fixed. What remains: a rule of time, so keys typed after a pause of 0.7 s count |
+| 114 | Export | **A folder export with passwords writes a password inherited from above that nothing in it uses** (F4), also for an empty folder, with its user name and domain, and no report line names it. | Medium → Medium | fix | `b7b3472`, `db65d5e`; `a_chosen_folder_gets_no_inherited_credential_that_nothing_in_it_uses`, `a_chosen_folder_keeps_its_own_credential`, `a_chosen_folder_gets_no_name_from_an_inherited_key_that_no_ssh_connection_takes`. Second read: holds; its three Lows fixed |
+| 115 | SFTP, question and report | **The overwrite question names only the file** (F2): not its folder, not a link's target; one "Replace all" on a link replaces targets never shown, and the report stays empty. | Low → Low | fix: a report line for every file replaced through a link; the question is accepted as it is (owner, 2026-11-30) | `1fa8982`; `replacements_through_links_are_all_named_and_crowd_out_no_failure`, `a_link_to_a_file_replaces_its_target`. The panel counts such a line among its "problems" |
+| 116 | SFTP, download | **Downloaded files are not marked as coming from the network** (F2, S): no Mark-of-the-Web on Windows, no quarantine attribute on macOS. | Low → Low | accepted (owner, 2026-11-30) | |
+| 117 | SFTP, memory | **A hostile server can make a folder download hold much memory** (F2): two full local paths per folder; about 0.9 to 2.8 GB at the item limit (extrapolated). | Low → Low | accepted (owner, 2026-11-30) | |
+| 118 | Export, UI | **The export form names only names, hosts and user names as readable** (F4); descriptions and domains are readable too. | Low → Low | fix (owner, 2026-11-30) | `5a7e838`; `mremoteng_export_of_everything_sends_no_password` and `passwords_need_12_matching_characters` read the sentence |
+| 119 | File dialogs | **The folder pickers for "Upload folder" and "Download" have no title** (F5, S): a page script could open one where the other is expected, and a folder would leave the device. | Low → Low | fix (owner, 2026-11-30) | `5b854d1`; `a_file_dialog_says_what_it_does_and_names_the_server`, `a_dialog_title_takes_the_connections_name_cut_to_one_short_line`, `both_file_dialogs_are_given_their_title`. Titles not looked at in a real dialog |
+| 120 | UI, names | **Server names that differ only in spaces or invisible characters look the same** (F5) in the list and the delete confirmation. | Low → Low | fix: spaces are shown; invisible characters accepted (owner, 2026-11-30) | `31ee5f7`; `show_their_spaces_as_they_are`. In a release build with the test SSH server: two spaces and a leading space show in the list |
+| 121 | UI, dialogs | **A very long server name pushes the buttons of the delete and rename dialogs off the window** (F5); Cancel keeps the focus. | Low → Low | fix (owner, 2026-11-30) | `31ee5f7`; `however_long_leave_the_buttons_of_a_dialog_in_the_window`. In a release build at 900x600, with a name of 1024 characters put into the title: the title scrolls and both buttons of the delete and rename dialogs stay in the window |
+| 122 | Secret scan | **The secret scan reports four matches in an M15 test file** (G): made-up data encrypted by mRemoteNG, missing from the allowlist, so the release step "the history scan is clean" fails. | Low → Low | fix (owner, 2026-11-30) | `61db1f3`; the history scan with gitleaks 8.30.1 over 108 commits: "no leaks found" (4 matches before) |
+| 123 | SFTP, limits | **The "M16: accepted limits of the SFTP file panel"** (K), with rows 110 and 112 correcting its sentences about drops and about delete. | known → Low | accepted (owner, 2026-11-30) | |
+| 124 | UI | An error that is never shown uses the file panel's "not connected" sentence for terminal input (K). | known → Low | accepted (owner, 2026-11-30) | |
+| 125 | UI | Two refusals are not full sentences (K). | known → Low | fix (owner, 2026-11-30) | `5b854d1`; `the_refusals_of_the_panel_are_sentences` |
+| 126 | UI | No transfer mark on the Files button while the vault view is open (K). | known → Low | accepted (owner, 2026-11-30) | |
+| 127 | UI | A deep breadcrumb clips the current folder (K). | known → Low | fix (owner, 2026-11-30) | `31ee5f7`; `a long path is scrolled to the folder that is shown, also after a resize`. In a release build, 22 steps deep, at 1280x800 and 900x600: the current folder is inside the path bar |
+| 128 | UI | Dragging the splitter in a narrow window overwrites the stored panel width (K). | known → Low | accepted (owner, 2026-11-30) | |
+| 129 | UI | Focus falls to the page after "Cancel" or "Clear finished" in the transfer list (K). | known → Low | accepted (owner, 2026-11-30) | |
+| 130 | UI | No keyboard way from the terminal to the file list (K). | known → Low | accepted (owner, 2026-11-30) | |
+| 131 | UI | "0 B of 0 B" for empty files (K). | known → Low | accepted (owner, 2026-11-30) | |
+| 132 | UI | The default right-click menu may offer "Reload" outside the tree, list, terminal and remote desktop (K; unverified). A reload ends all sessions. | known → Low | confirmed, fix (owner, 2026-11-30) | `d0547f0`; `the_web_views_own_menu_opens_only_over_a_text_field`, `context-menu.test.ts`. Checked in the build of `c2d5ccf` (WebView2, German): right-clicking an empty area offered "Aktualisieren" (Reload); the menus over a text field and over selected text did not. In a release build with the fix: no menu on empty areas, the field menu as before. Not checked on macOS or Linux |
+| 133 | SFTP engine | A channel the server confirms after the connect timeout stays open until the connection ends (K; F1: not worse than recorded). | known → Low | accepted (owner, 2026-11-30) | |
+| 134 | SFTP engine | One unreadable entry fails a whole local folder on upload (K). | known → Low | fix (owner, 2026-11-30) | `87fe068`; `an_entry_that_cannot_be_asked_about_is_left_out_alone`, and on Linux as an unprivileged user `an_entry_that_cannot_be_asked_about_does_not_fail_its_folder` (failed before) |
+| 135 | SFTP engine | Name checks are quadratic on huge folders when a listing fails (K). | known → Low | accepted (owner, 2026-11-30) | |
+| 136 | SFTP engine | A failing random source for temporary names panics (K). | known → Low | accepted (owner, 2026-11-30) | |
+| 137 | Tests | The fallback for volumes without hard links is untested (K). | known → Low | accepted (owner, 2026-11-30) | |
+| 138 | Tests | The Windows short-name test skips silently on volumes without short names (K). | known → Low | accepted (owner, 2026-11-30) | |
+| 139 | Export, UI | "Include passwords" stays ticked when the dialog is opened again (K). | known → Low | fix (owner, 2026-11-30) | `5a7e838`; `include_passwords_starts_unticked_each_time_the_form_opens` |
+| 140 | Export, UI | A chosen folder that vanished shows a blank choice; the export is refused on purpose (K). | known → Low | accepted (owner, 2026-11-30) | |
+| 141 | Tests | The guard against a second export while one runs is untested (K). | known → Low | accepted (owner, 2026-11-30) | |
+| 142 | UI | The report lists of the import and export dialog cannot be reached with Tab: the dialog's focus loop leaves them out (K). | known → Low | fix (owner, 2026-11-30) | `5a7e838`; `tab_reaches_an_open_report_list` |
+| 143 | Import | An entry stripped of its domain keeps a `user@domain` name (K). | known → Low | accepted (owner, 2026-11-30) | |
+| 144 | Export | The writer checks the size per node, so memory can reach about six times the limit (K). | known → Low | accepted (owner, 2026-11-30) | |
+| 145 | Export | An unsupported colour depth is written as 32 without a report line (K). | known → not a defect | none: fernjo holds only 16, 24 and 32 (tree operations refuse others, every loader drops them, the importer maps only these), so the fallback is reached only for "unset" | |
+| 146 | Tool | The check mode of `tools/mremoteng-vectors.cs` accepts an empty expected list and does not compare node kind (K). | known → Low | accepted (owner, 2026-11-30) | |
+| 147 | Tests | The round-trip tests carry their own copy of the `connect_plan.rs` rules (K). | known → Low | accepted (owner, 2026-11-30) | |
+| 148 | Layout | At 900x600 with an empty tree the sidebar footer overflows by 7 px (K). | known → Low | accepted (owner, 2026-11-30) | |
+| 149 | Export target | **A loopback share path gets past the guard of fernjo's folders** (F4): the guard compares path spellings, so a target such as `\\localhost\C$\…` into a data folder is allowed; a guarded folder that does not exist yet also passes in another letter case. The same guard in v0.4.0 for the connections and backup exports. | Low → Low | accepted (owner, 2026-11-30) | |
+| 150 | Linux AppImage | **The application menu dialog passes the AppImage path to GTK as a format string** (F5): a `%` in the folder or file name can garble the text or crash fernjo at every start. Also in v0.4.0. Read in the sources of `rfd` 0.17.2, not run on a Linux desktop. | Low → Low | fix (owner, 2026-11-30) | `5ac5168`; `gtk_gets_the_dialog_text_with_every_percent_sign_doubled`, `the_dialog_is_shown_with_the_doubled_text`. Not run on a Linux desktop |
+| 151 | Reload keys | **The keyboard's browser "Refresh" key is not held back** (F5): the web view may reload and end all sessions. v0.4.0 held back no reload key. | Low → Low | fix (owner, 2026-11-30) | `2903806`; `the browser's own Refresh key, with any modifier`, `the_browsers_refresh_key_is_swallowed_everywhere`. In a release build a posted `VK_BROWSER_REFRESH` reached the page as `BrowserRefresh` and was held back; with the block switched off it did not reload either (the F5 control did), nor did the Refresh app command, so whether a real key reloads WebView2 stays unverified |
+| 152 | SFTP, upload | **A replaced file keeps group and other write bits** (second read of row 111): another account prepares a 0777 file; after "Replace" the new file, now the uploader's, can still be written by it. | Low → Low | accepted (owner, 2026-11-30) | |
+| 153 | Tests | **A server test asks for a folder before it reads the shell's output** (CI at `c493a1f`): `a_cut_connection_loses_the_client` of M16 failed with "home timed out"; unread output holds up the whole connection. Reproduced: with output waiting, the order as committed fails and reading the output first passes. | Low → Low | fix (owner, 2026-11-30) | `72374e4`; `a_cut_connection_loses_the_client`. Native Windows with the SSH test container: with shell output made to wait (a temporary line in the test) the old order failed with "home timed out" and the new order passed; without it the `fernjo-ssh` tests: 302 passed |
+
+Open question of M15 (not a finding, asked with the batch): should the importer keep an empty, non-inherited user name or domain as a blank setting, so that a local account does not take its folder's domain? **Answered (owner, 2026-11-30): left as it is for v0.5.0.**
+
+Known items with an earlier disposition were not rated again: v0.4.0 row 98 (backlog), the `glib` alert, unsigned installers, the rows accepted in earlier reviews.
+
+Noted by the reviewers, not counted as findings: upload report lines carry the full local path of a failed or renamed item; a session opened during the up to 3 s sync push before an update install is neither closed nor waited for (sessions behave so in v0.4.0); a dropped file whose name is not UTF-8 probably fails to upload on Linux (not tried); the no-secret guard runs the file commands on a session without a credential (they hold none); under "Replace all" an upload does not notice a folder swapped in the middle of a job (inside the recorded limit); a page script can answer the overwrite question of a download the user started (threat model, accepted).
+
+### What the reviewers found sound
+
+- **SFTP against a hostile server:** packet decoding refuses oversize and malformed packets without a panic (3 000 000 random packets); names and paths are checked on the way in; listing and job caps hold; delete never follows a link it has seen; a bad server cannot freeze the terminal beyond the recorded 5 s; `russh-sftp` matches the lock checksum.
+- **SFTP local files:** hostile names stayed inside the target folder on NTFS (device names, streams, separators, short names); nothing is written through a link below the target; overwrite approval is bound to the file and checked again; part files are exclusive, owner-only while written and removed on failure.
+- **App side:** no command takes a local path; jobs are bound to their connection, cancelled and awaited; close, quit, restart and update install wait or hold as designed; the guard counts match.
+- **Export and import:** only passwords are encrypted, each with a fresh salt and nonce; no private key is read; hostile names are escaped (2400 random nodes read back by the importer and a strict XML reader); the M15 importer changes never change which host receives a password.
+- **Web view:** CSP, capability and window configuration are unchanged; server names are rendered as text; a held key confirms nothing destructive; the AppImage entry change is the dialog text only.
+
+## v0.5.0 owner checks
+
+**Owner's answer (2026-11-30)** to the batch of open points, adopting the recommendations (`Docs/DECISIONS.md` "M17: owner decisions on the security review"). Results are recorded under each check.
+
+| Check | Decision |
+|---|---|
+| File panel on macOS and Linux (below) | run; **passed** (2026-11-30) |
+| Forged drop on macOS (row 110) | run, together with the update run (steps in "v0.5.0 update run"); **passed** (2026-11-30) |
+| M13 checks 5 and 7, and checks 2 and 3 of "v0.4.0 owner checks" ("Checks for the fixes"): the update through the window, its look, sessions connected, the AppImage | run, with the update run; **passed** with the local test feed (2026-11-30); check 5 with the real feed stays with the release acceptance |
+| Failed install on Windows (check 1 of "Checks for the fixes") | deferred |
+| `.deb` install and read-only AppImage location (M13 check 6) | deferred |
+| M15: open an export in the owner's own mRemoteNG and log in to a real Windows host over RDP | deferred (roadmap block "Open manual checks (owner)") |
+| Earlier open checks: M7, M8 and M10 (same block), M13 check 4 on macOS and Linux, the unverified items of "v0.3.1 result", the fork pull request check of M11 row 73 | deferred |
+
+### File panel on macOS and Linux (M16)
+
+Asked at the start of M17 (2026-11-30), so that a defect can still be fixed before the release.
+
+**Result (2026-11-30, owner): passed** on macOS and Linux (the AppImage; "each platform passed"), asked with the steps, installers and the added points below. No result per step was sent and nothing was independently verified. The Refresh key point (row 151) applies only to a keyboard that has one and was not reported on.
+
+**Installers:** release dry run [46450559460](https://github.com/benjo-code/fernjo/actions/runs/46450559460) of commit `c493a1f`, which holds every fix of this review, kept until 2026-12-07 (download on the run page, or `gh run download 46450559460 -p 'installers-*'`). It replaces the installers of runs 46388758942 and 46417903615 named earlier. The files still carry the version number 0.4.0. They are unsigned, like a release.
+
+**Start it with a scratch data folder.** Quit any running fernjo first (a second start only wakes the running one). Do not tick "Unlock automatically on this device" in this run (it would write a real keychain item).
+
+- macOS (`installers-macos-x64` for an Intel Mac, `installers-macos-arm64` for Apple Silicon), in the folder of the download:
+
+  ```bash
+  tar -xzf fernjo_0.4.0_*.app.tar.gz
+  xattr -dr com.apple.quarantine fernjo.app
+  FERNJO_DATA_DIR="$HOME/fernjo-m17" ./fernjo.app/Contents/MacOS/fernjo
+  ```
+
+- Linux (`installers-linux`):
+
+  ```bash
+  chmod +x fernjo_*.AppImage
+  FERNJO_DATA_DIR="$HOME/fernjo-m17" ./fernjo_0.4.0_amd64.AppImage
+  ```
+
+**Steps** (from the roadmap block "Open manual checks (owner)"; use made-up files only, and a real SSH server):
+
+1. Open an SSH tab, press "Files" (also Ctrl+Shift+E, Cmd+E on macOS, with the terminal focused); the panel opens at the home folder. Open folders, Up, a breadcrumb step, a typed path, Refresh, F5 and Ctrl+R in the list (the app must not reload). Also press F5 and Ctrl+R in the connection tree, while renaming a node, in Settings and with nothing focused (no reload), Ctrl+R in the terminal (the shell's history search), and Ctrl+Shift+R (Cmd+R on macOS) in a focused terminal (no reload).
+2. Upload files and a folder with "Upload…"; download a file and a folder into an empty local folder and compare checksums on both ends (`sha256sum`, `shasum -a 256`, `Get-FileHash`). Upload and download the same file again and answer the question (Skip, Replace). New folder, rename, delete (with a folder).
+3. Cancel a large upload and a large download: no `.fernjo-part` stays on either side. Type in the terminal during a transfer. Close the tab with a running transfer (it asks), quit the app during one, disconnect the network during one (an error, no frozen panel).
+4. Drag a file and a folder from the file manager (Explorer, Finder, Dolphin or Files) onto the panel: they upload into the shown folder. Drop onto the terminal, the sidebar and just beside the panel: nothing happens. Drop position, which only this check can prove on macOS and Linux: drop close to each edge of the panel, inside and outside, also after resizing the panel and on a screen with another scale factor; on Windows also at 150 % display scale.
+5. The panel at 900x600 and 1280x800 in light and dark; a folder with several thousand entries scrolls and selects smoothly (measured in headless Chromium only). On macOS the delete key goes up in the list; Delete is in the context menu (or fn+Delete).
+
+With the fixes, also look at:
+
+- **Linux (step 4, the proof of row 110):** a file dragged from the file manager still uploads. The fix refuses drags that started in the app; if a drag from Dolphin or Files is refused under Wayland, that is a defect.
+- **Overwrite question (row 113):** it takes no answer for 0.7 s after it appears, and keys typed on without a pause answer nothing.
+- **Delete (row 112):** deleting a folder with subfolders works and reports nothing.
+- **Right-click (row 132):** on an empty area no menu opens; in a text field and on selected text a menu with cut, copy or paste still does, and none of those menus offers "Reload" (if one does, that is a defect).
+- **File dialogs (row 119):** the upload and download dialogs say what they do and name the connection (macOS shows this as a line in the dialog).
+- **Names and path (rows 120, 121, 127):** a file name with two spaces shows both; the delete and rename dialogs of a very long name keep their buttons in the window; deep in a long path the current folder stays visible.
+- **Refresh key (row 151):** only if the keyboard has one: pressing it reloads nothing.
+- **Linux, menu question (row 150):** put a copy of the AppImage into a folder named `100%s` and start it with scratch folders instead of `FERNJO_DATA_DIR` (which switches the question off): `XDG_CONFIG_HOME="$HOME/fernjo-m17/config" XDG_DATA_HOME="$HOME/fernjo-m17/share" "$HOME/fernjo-m17/100%s/fernjo_0.4.0_amd64.AppImage"`. The question shows the path as it is. Answer "Not now". Do not set up sync or tick "Unlock automatically on this device" in this run either.
+
+Report the result per platform. Afterwards delete the scratch folder `$HOME/fernjo-m17`.
+
+## v0.5.0 update run
+
+**This is a rehearsal with rebuilt versions, not an update of the released v0.4.0.** Both sides are local debug builds that trust the published **test** key and ask a feed on your own machine: the tag `v0.4.0`, rebuilt, updates to the candidate `c08d413`, numbered 0.5.0 on that machine only. It shows that the v0.4.0 update code installs this candidate. It does not show the released binary, the real key or GitHub; those stay with the release acceptance.
+
+Such a build accepts any update signed with a key whose private half is public: never hand it to anyone else, and remove it afterwards (see "Clean up"). A platform is run or deferred.
+
+### Build the pair
+
+On the machine that runs the check, in the repository root (Git Bash on Windows, a terminal elsewhere). Needed on macOS: `xcode-select --install`, rustup, Node 22.12 or later, `npm install -g pnpm@12.21.0`; on CachyOS also `sudo pacman -S --needed webkit2gtk-4.1 base-devel curl wget file openssl appmenu-gtk-module libappindicator-gtk3 librsvg xdotool`. The Windows pair is already built on the development machine (folder `update-run` next to the repository): copy that folder to the Windows machine, or build it there with these steps.
+
+| Machine | `<bundle>` | Built file below `target/debug/bundle/` | `<FILE>` in the feed | `<KEY>` |
+|---|---|---|---|---|
+| Windows | `nsis` | `nsis/fernjo_<version>_x64-setup.exe` | `fernjo_0.5.0_x64-setup.exe` | `windows-x86_64` |
+| macOS, Intel | `app` | `macos/fernjo.app` | `fernjo_0.5.0_x64.app.tar.gz` | `darwin-x86_64` |
+| macOS, Apple Silicon | `app` | `macos/fernjo.app` | `fernjo_0.5.0_aarch64.app.tar.gz` | `darwin-aarch64` |
+| Linux | `appimage` | `appimage/fernjo_<version>_amd64.AppImage` | `fernjo_0.5.0_amd64.AppImage` | `linux-x86_64` |
+
+```bash
+git fetch origin --tags
+git worktree add --detach ../fernjo-v040 v0.4.0
+git worktree add --detach ../fernjo-cand c08d413
+mkdir -p ../update-run/old ../update-run/feed
+FEED="$(cd ../update-run/feed && pwd)"
+# the old version, unchanged
+(cd ../fernjo-v040 && pnpm install --frozen-lockfile && pnpm tauri build --debug --config tools/update-test.conf.json --bundles <bundle>)
+cp -R "../fernjo-v040/target/debug/bundle/<built file>" ../update-run/old/
+# the candidate, numbered 0.5.0 here and never committed
+cd ../fernjo-cand
+sed -i.bak 's/^version = "0\.4\.0"/version = "0.5.0"/' Cargo.toml && rm Cargo.toml.bak
+git diff Cargo.toml            # exactly one changed line
+pnpm install --frozen-lockfile && pnpm tauri build --debug --config tools/update-test.conf.json --bundles <bundle>
+cp "target/debug/bundle/<built file>" "$FEED/<FILE>"
+# macOS instead of the line above:
+#   COPYFILE_DISABLE=1 tar -C target/debug/bundle/macos -czf "$FEED/<FILE>" fernjo.app
+env -u TAURI_SIGNING_PRIVATE_KEY -u TAURI_SIGNING_PRIVATE_KEY_PASSWORD \
+  node node_modules/@tauri-apps/cli/tauri.js signer sign \
+  -f src-tauri/tests/fixtures/update-test-key/test-only.privkey -p "" --app-version 0.5.0 "$FEED/<FILE>"
+node -e 'const fs=require("fs");const [dir,key,file]=process.argv.slice(1);fs.writeFileSync(`${dir}/latest.json`,JSON.stringify({version:"0.5.0",notes:"Update test",platforms:{[key]:{signature:fs.readFileSync(`${dir}/${file}.sig`,"utf8"),url:`http://127.0.0.1:8765/${file}`}}},null,2))' "$FEED" <KEY> <FILE>
+```
+
+If the AppImage build fails on CachyOS, run both builds again with `NO_STRIP=true` in front; if that fails too, say so and the pair is built in the Linux build container on the development machine.
+
+**Windows pair (2026-11-30, development machine):** built with these steps as written, in `d:\VS-Code\update-run`; the main checkout stayed unchanged. SHA-256: `old/fernjo_0.4.0_x64-setup.exe` `75d56bb1611e92dcab129d7a091aac2d05f04dde52d4276dcb3b2a82e908f373`, `feed/fernjo_0.5.0_x64-setup.exe` `f26af8563a2bae3c04d17b9c0e1f1c6771112b7cd44922738e60a93c42435453`. `cargo run -p fernjo-core --example verify_update_signature -- tools/update-test.conf.json <setup> <setup>.sig --app-version 0.5.0` printed `signature ok`; with `--app-version 0.4.0`, and with `src-tauri/tauri.conf.json` (the release key), it exits 1. Neither build was installed or run.
+
+### Before
+
+1. Quit fernjo.
+2. If the machine holds fernjo data, copy it somewhere safe: the data folder (`%APPDATA%\fernjo`, `~/Library/Application Support/fernjo` or `~/.config/fernjo`, and the folder chosen in Settings if there is one) and the device folder (`%LOCALAPPDATA%\fernjo-device`, `~/Library/Application Support/fernjo-device` or `~/.local/share/fernjo-device`). On Linux also copy `~/.local/share/applications/fernjo.desktop` if it exists.
+3. Note the SHA-256 of `connections.json`, `vault.fernjo`, `settings.json` and, on Linux, that menu entry (`Get-FileHash`, `shasum -a 256`, `sha256sum`).
+4. **Turn the network off.** The feed is local, and sync cannot rewrite the files.
+
+### Run
+
+1. Serve the feed, on this machine only: in the folder `update-run/feed`, in a second terminal (stop it later with Ctrl+C):
+
+   ```bash
+   node -e 'const http=require("http"),fs=require("fs"),path=require("path");http.createServer((q,s)=>{console.log(q.method,q.url);fs.readFile(path.basename(q.url.split("?")[0]),(e,d)=>{if(e){s.writeHead(404);return s.end()}s.writeHead(200,{"Content-Length":d.length});s.end(d)})}).listen(8765,"127.0.0.1")'
+   ```
+
+2. Start the old build from `update-run/old` **without** `FERNJO_DATA_DIR`. Windows: run its setup (it replaces the installed fernjo). macOS: start `fernjo.app` from that writable folder. Linux: `chmod +x` and start the AppImage from that writable folder; it asks to add itself to the application menu: answer **"Not now", never "Add"** (that would point your real menu entry at a test build).
+3. Settings, "Updates" shows 0.4.0. "Check now" (or wait a minute) offers 0.5.0 with the notes "Update test". On Linux the button is "Update and restart", not the release page. Look at the update window, the progress bar and the marker in the sidebar, in light and dark at about 1280x800.
+4. "Update and restart".
+
+**Expected:** the server logs one request for `latest.json` per check and one for the file; the app closes; the new version starts and shows 0.5.0; the hashes are unchanged (change no setting); Windows asks for no administrator rights; no SmartScreen or Gatekeeper warning.
+
+**With a session connected** (a repeat from a fresh copy of the old build; only possible with an SSH server on the same machine, because the network is off): connect, "Check now", let the download finish. Expected: no dialog opens by itself; "Restart to update" asks "Install update?"; "Keep open" leaves the download ready.
+
+### macOS only: forged drop (row 110)
+
+After the update, before the clean up, with the network on again and the server stopped. Quit fernjo and start the 0.5.0 test build with a scratch folder: `FERNJO_DATA_DIR="$HOME/fernjo-m17" <folder>/fernjo.app/Contents/MacOS/fernjo`.
+
+1. Connect to a real SSH server, open "Files" in a folder made for this check.
+2. Control: drag a made-up file from Finder onto the panel. It uploads.
+3. Open the web inspector (right-click in a text field, "Inspect Element", or Safari's Develop menu) and run in its console:
+
+   ```js
+   const d = document.createElement("div");
+   d.textContent = "DRAG ME";
+   d.draggable = true;
+   d.style.cssText = "position:fixed;left:40px;top:200px;z-index:999;padding:30px;background:red;color:white";
+   d.addEventListener("dragstart", (e) => e.dataTransfer.setData("text/uri-list", "file:///etc/hosts"));
+   document.addEventListener("dragenter", (e) => e.preventDefault());
+   document.addEventListener("dragover", (e) => e.preventDefault());
+   document.body.append(d);
+   ```
+
+4. Drag the red box onto the file panel. **If a file `hosts` is uploaded, macOS is affected** (a finding). If nothing is uploaded, it is not.
+5. Delete the folder on the server.
+
+### Clean up
+
+1. Stop the server. Quit every test build and delete it.
+2. After a repeat with an SSH session, copy `known_hosts` (data folder) and `known_hosts.confirmed` (device folder) back from the backup, **before the network goes on**.
+3. Windows: install the released v0.4.0 from the GitHub release page and compare the setup's SHA-256 with that release's `SHA256SUMS`. macOS and Linux: use the released app again; on Linux check that the hash of the menu entry is unchanged.
+4. Turn the network on. The released app's "Check now" answers without an error (a test build left behind would fail with the server stopped).
+5. Delete `$HOME/fernjo-m17` if you made it. `git worktree remove --force ../fernjo-cand`, the same for `../fernjo-v040`, and delete `../update-run`.
+
+**Report per platform:** passed or failed for each expectation, the server's log lines, or "deferred".
+
+### Results (2026-11-30)
+
+**Reported by the owner: passed on each platform** ("each platform passed") for the pair of candidate `c08d413` named by the steps, on the Windows gaming PC, the MacBook and the CachyOS laptop (the machines named in the question). Asked back: the repeat with an SSH session connected was run and passed, and on all three machines the test builds are removed, the released v0.4.0 is back and its "Check now" answers without an error. Not sent: server log lines, hashes, operating system versions, the Mac's architecture and how each pair was built; nothing was independently verified.
+
+| Platform | Update run | With a session connected | Clean up |
+|---|---|---|---|
+| Windows | passed | passed | done |
+| macOS | passed | passed | done |
+| Linux (AppImage) | passed | passed | done |
+
+**macOS forged drop (row 110):** passed, that is nothing was uploaded. The owner's "each platform passed" was read as including this check, and the owner was told so before it was recorded. No console output or screenshot was sent.
+
+This was the rehearsal described above. The released binary, the real signing key and GitHub in an update stay unverified until the v0.5.0 release acceptance.
+
+## v0.5.0 readiness
+
+Date 2026-11-30. Branch `feature/m17-security-gate-v0.5.0`, pull request #80 to `dev`. Evidence taken at `f061bfe`. Product code is unchanged since `c493a1f`; the candidate of the update run, `c08d413`, differs from `f061bfe` only in documents and in the test file of row 153. Only documents change after `f061bfe`. This section prepares the release and does not perform it.
+
+### Reusable checklist
+
+- **Step 1, version and metadata:** not bumped here. `bash tools/check-release-version.sh v0.5.0` exits 1 and names `Cargo.toml`, `package.json`, `compose.yaml` and `fernjo-hub.container`, which all say `0.4.0` (expected before the release branch); `Cargo.lock` holds `0.4.0` for the nine fernjo packages. `cargo metadata --locked` and `pnpm install --frozen-lockfile` succeed, `LICENSE-MIT` and `LICENSE-APACHE` exist, and the generated `THIRD-PARTY-NOTICES.md` (551,689 bytes, naming `russh-sftp`) is in the `.deb` and both macOS tarballs of dry run 46495846208 (the setup and the dmg files were not unpacked).
+- **Step 2, documentation:** `README.md` (features, "Files", privacy; the shortcut table against `ui/src/lib/shortcuts.ts`) and `SECURITY.md` (two new entries under "What matters most", the limits of the file panel and of the export) were brought in line; `[Unreleased]` was rewritten and names milestones 14.1, 15, 16 and 17; `CLAUDE.md` records the lasting facts; the issue templates are unchanged since v0.4.0; the roadmap check is valid.
+- **Step 3, build and test evidence:** the table below.
+- **Step 4, security review:** "v0.5.0 security review" above (five independent reviewers and `/security-review`, rows 109 to 153). 0 open code-scanning alerts on the pull request; 1 open Dependabot alert (`glib`, accepted since M0); gitleaks over the history clean.
+- **Step 8, no build paths:** "Check the binary for build paths" and the installer smoke tests passed in all four app builds of dry run 46495846208.
+- **Final review of the branch** (a fresh reviewer over `a0fa0d3..c493a1f`): nothing Critical; three Important points, all in the steps of the update run and in the plan, fixed; so were its smaller points on the backup of the owner's data, the version check, a name in `Docs/DECISIONS.md` and the evidence of row 110. Not changed: the module comment of `drag_origin.rs` gives a reason for Windows that nobody checked; `import_commands.rs` still answers "the chosen file is not a local file", not a sentence; the file panel counts the report lines about a file replaced through a link and about special bits as problems ("Done, 1 problem").
+
+### Commands (at `f061bfe`)
+
+| Command | Where | Result |
+|---|---|---|
+| `cargo build --workspace` | Windows dev machine, native | exit 0 |
+| `cargo test --workspace` with the SSH test container | Windows dev machine, native | exit 0: 1741 passed, 0 failed, 3 ignored |
+| `cargo fmt --all --check` | Windows dev machine | exit 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Windows dev machine | exit 0 |
+| `cargo clippy -p fernjo-app --lib --bins -- -D warnings` | Windows dev machine | exit 0 |
+| `cargo deny check` (cargo-deny 0.22.0) | Windows dev machine | `advisories ok, bans ok, licenses ok, sources ok` |
+| `pnpm test` | Windows dev machine | 71 files, 1041 tests passed |
+| `pnpm lint` | Windows dev machine | 297 files, 0 errors, 0 warnings |
+| `pnpm audit --prod` | Windows dev machine | no known vulnerabilities |
+| `bash tools/check-workflows.sh` | Git Bash on the dev machine | exit 0 |
+| `bash tools/test-release-scripts.sh` | Git Bash on the dev machine | 164/164 passed (one further check skips there: `chmod 000` has no effect) |
+| `dotnet run tools/roadmap.cs -- check` | Windows dev machine | valid and up to date |
+| gitleaks 8.30.1 `detect` | container | 118 commits scanned, no leaks |
+| CI run 46495846168 and roadmap run 46495846249 | GitHub | all jobs pass: `rust` (with the SSH container) 1783 passed, 3 ignored; `rust (windows)` 1741 passed, 3 ignored; `ui` 1041 tests; `tauri-build`, `cargo-deny`, `workflows`, `roadmap` |
+| CodeQL on the pull request, run 46495846259 | GitHub | `actions`, `javascript-typescript`, `rust` pass, 0 open alerts |
+| `release.yml` dry run, 46495846208 (pull request) | GitHub | four app builds with smoke tests and both hub image builds pass; sign, verify, publish and image push skipped |
+
+### Known gaps
+
+| Gap | Disposition |
+|---|---|
+| The update of an installed, released v0.4.0 with the real feed, the real key and GitHub | Never run. The rehearsal (rebuilt versions, test key, local feed) passed on all three platforms. Part of the v0.5.0 release acceptance; a platform that fails there cannot be repaired by an update |
+| The updater of v0.5.0 itself: its install step now waits up to 2 s for file transfers (M16) | Tested (`the_install_waits_for_transfers_and_refuses_a_close_meanwhile`); the rehearsal ran the updater of v0.4.0, so this step first runs when v0.5.0 updates itself |
+| The owner checks of 2026-11-30 (update run, file panel on macOS and Linux, forged drop) | Owner reports without log lines, hashes or results per step; not independently verified |
+| A real keyboard's Refresh key (row 151) | Unverified: held back in tests and for a posted key on Windows |
+| A drop of a drag the app started (row 110) | Refused on Linux only (not re-run in the built app after `d3d40a0`). On macOS the owner's check uploaded nothing, without a protection of fernjo's own; Windows unchecked. Needs script running in the page |
+| What the fixes of rows 112, 113 and 114 leave open | Accepted by the owner 2026-11-30 (`Docs/DECISIONS.md`) |
+| Accepted findings: rows 116, 117, 123, 124, 126, 128 to 131, 133, 135 to 138, 140, 141, 143, 144, 146 to 149 and 152, and what 115 and 120 leave | Accepted by the owner 2026-11-30 |
+| The three points of the final review that were not changed (above) | Not changed; none loses data or weakens a protection |
+| Failed install on Windows; `.deb` install and read-only AppImage location (M13 check 6) | Deferred by the owner. The `.deb` and read-only cases are also in the release acceptance |
+| M15: an export opened in the owner's own mRemoteNG and a login to a real Windows host from it | Deferred by the owner; checked against mRemoteNG 1.76.20 on 2026-11-28 by Claude at the owner's request |
+| Older owner checks: M7, M8, M10, M13 check 4 on macOS and Linux, the unverified items of "v0.3.1 result", the fork pull request check of M11 row 73 | Deferred by the owner |
+| Open checks of M2 to M6 and M9 in the roadmap blocks "Open manual checks (owner)" (for M9 among them the Linux keychain item and a sync run from Linux) | Older than the milestones of this release and not asked again; still open there |
+| Tests on macOS | None: CI tests on Linux and Windows; macOS code is compiled by the release builds |
+| Performance for v0.5.0 | Not measured (none recorded for v0.4.0 either) |
+| Earlier accepted items: quit from the Dock, log out and shutdown on macOS (rest of row 105), administrators can bypass the signing environment, unsigned installers, the `glib` alert, rows accepted in earlier reviews | Accepted |
+| Dependabot pull requests #76 to #79 | Held by the owner until after v0.5.0 |
+
+### For the release run
+
+- Branch `release/v0.5.0` from `dev`: bump `Cargo.toml` (`[workspace.package] version`, then commit the refreshed `Cargo.lock`), `package.json`, `crates/fernjo-hub/deploy/compose.yaml` and `fernjo-hub.container`; turn `[Unreleased]` into `[0.5.0]` with the date, naming milestones 14.1, 15, 16 and 17; `bash tools/check-release-version.sh v0.5.0`; the release pull request runs its own dry run.
+- In the same branch, update what speaks of v0.4.0 as the latest version: `README.md` (status line, "Not part of v0.4.0" on the file panel and the export) and `SECURITY.md` ("not part of v0.4.0", twice).
+- Before publishing, have an installed released v0.4.0 ready on each platform and a copy of its data. After publishing, run the acceptance of release `0.5.0` in the roadmap: it offers the update, installs it through the window and leaves the data untouched; a `.deb` install and a read-only AppImage location offer the release page.
+- Do not use the version number of a rejected release again: its signed files are downloadable once `sign` has run. A hotfix of an older line is published with `--latest=false`. If re-running `sign` fails on its earlier artifact, dispatch the workflow on the tag.
+- Take up Dependabot pull requests #76 to #79 after the release.
+
+### Verdict
+
+| Area | Verdict |
+|---|---|
+| Security review | Go: no High; the six Mediums (rows 109 to 114) fixed and read a second time, what they leave open accepted; every Low fixed or accepted |
+| Update path | Go: the pinned key and endpoint, the webview capability and the release workflow are unchanged since v0.4.0, which signed and published with them; the rehearsal passed on Windows, macOS and Linux. The first real update is verified only after publishing |
+| Installers | Go: dry run builds, smoke tests and build path check pass on all four platforms |
+| Documentation | Go |
+| Performance | Not measured (known gap); no acceptance criterion of v0.5.0 depends on it |
+| Repository settings | Go (read back 2026-11-30): `release-signing` with a required reviewer, the tag policy `v*` and both secrets, no repository secret; immutable releases on; the `release tags` ruleset active; `rust (windows)` required on `main` and `dev` |
+| Owner checks | Run and passed on 2026-11-30: the file panel on macOS and Linux, the forged drop on macOS, the update run on all three. The others are deferred by the owner (known gaps) |
+| **Overall** | **Go** for releasing v0.5.0 with the known gaps above, on the owner's instruction. An update of the released v0.4.0 has never run |
+
+## v0.5.0 result
+
+Date 2026-12-03. Branch `release/v0.5.0` from `dev` (`dded1e7`); plan `Docs/superpowers/plans/2026-12-03-release-v0.5.0.md` (no design document of its own: the requirements are "v0.5.0 readiness" above, `CLAUDE.md` "Releases" and the release entry in `Docs/roadmap.json`). The commands ran on the planning commit `9660f3f` plus the release edits: version `0.5.0` in `Cargo.toml` (with the nine fernjo packages in `Cargo.lock`), `package.json` and both hub deploy files, `[0.5.0]` in `CHANGELOG.md`, the status and the "not part of v0.4.0" notes in `README.md` and `SECURITY.md`, the hub tag in `Docs/hub.md`, and release `0.5.0` done in the roadmap. This section is written before the release and records what was run; the signing, the publication and the update from an installed v0.4.0 are **not yet run**.
+
+| Command | Where | Result |
+|---|---|---|
+| `bash tools/check-release-version.sh v0.5.0` | Windows dev machine | exit 0, "version 0.5.0 matches Cargo.toml, package.json, compose.yaml and fernjo-hub.container" |
+| `cargo fmt --all --check` | Windows dev machine, native | exit 0 |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | Windows dev machine | exit 0 |
+| `cargo clippy -p fernjo-app --lib --bins --locked -- -D warnings` | Windows dev machine | exit 0 |
+| `cargo build --workspace --locked` | Windows dev machine | exit 0 |
+| `cargo test --workspace --locked` with the SSH test container | Windows dev machine | exit 0: 1741 passed, 0 failed, 3 ignored (56 result lines; the same numbers as the readiness run) |
+| `pnpm install --frozen-lockfile` | Windows dev machine | exit 0 |
+| `pnpm test` | Windows dev machine | 71 files, 1041 tests passed |
+| `pnpm lint` | Windows dev machine | 297 files, 0 errors, 0 warnings |
+| `pnpm audit --prod` | Windows dev machine | no known vulnerabilities |
+| `cargo deny check` | Windows dev machine | `advisories ok, bans ok, licenses ok, sources ok` |
+| `bash tools/check-workflows.sh` | Git Bash on the dev machine | exit 0 |
+| `bash tools/test-release-scripts.sh` | Git Bash on the dev machine | 164/164 passed (one further check skips there: `chmod 000` has no effect) |
+| `dotnet run tools/roadmap.cs -- check` | Windows dev machine | valid and up to date |
+| gitleaks 8.30.1 `detect` | container | 79 commits scanned, no leaks |
+
+Not run here: the RDP tests that need a host (they skip without `FERNJO_TEST_RDP_ADDR`, also in CI) and the Unix-only Rust code (CI job `rust`). The SSH container was started with `tools/ssh-test-server.sh` for the test run and removed afterwards (`docker ps` shows no container).
+
+**Delta check.** Since the evidence of "v0.5.0 readiness" (`a1663cd`, pull request #80) the branch differs only by the planning commit and by the release edits above, and `dev` carries one further change from pull request #81: `tools/ssh-test-server.sh` (the test server's anonymous volume; no installer or app file contains it). No code file changed. Open code-scanning alerts: 0. Open Dependabot alerts: one, `glib` (GHSA-wrw7-89jp-8q8g, accepted since M0). `Cargo.lock` differs from `dev` by the nine `version = "0.4.0"` to `"0.5.0"` lines and by one dependency: `pin-project-lite` 0.2.17 to 0.2.19 (`git diff` treats the file as binary, use `--text`). **Why:** the first run of the release pull request (#82) failed in `cargo-deny` because 0.2.17 had been yanked from crates.io after the last green run of `dev` (2026-11-30); `deny.toml` denies yanked crates. The owner chose the lockfile bump on the release branch (2026-12-03). It was the only dependency change (`cargo update -p pin-project-lite`; used by `axum` in the hub and through `zbus` by the keychain and single-instance code). After it `cargo deny check`, `cargo fmt --all --check`, both `clippy` runs, `cargo build --workspace --locked` and `cargo test --workspace --locked` (again 1741 passed, 0 failed, 3 ignored, with the SSH container) ran green on the new lockfile; the table above shows the numbers of that second run, which are the same as the first. The update rehearsal of "v0.5.0 update run" ran with 0.2.17; the CI builds of the release pull request and its smoke tests cover 0.2.19. The feed notes read from `CHANGELOG.md` (`sectionNotes` of `tools/write-latest-json.mjs`) are 1746 bytes, under the 16 KiB cap.
+
+**Known gaps.** The table of "v0.5.0 readiness" stands unchanged; Dependabot pull requests #76 to #79 stay held by the owner until after the release (open: #76, #77, #78, #79).
+
+| Area | Verdict |
+|---|---|
+| Gate commands | Go: all green, test counts equal to the readiness run |
+| Delta since the readiness evidence | Go: documents, version files, deploy files and one test helper |
+| Signing, publication, assets, attestations, hub image | Not yet run |
+| Update of an installed, released v0.4.0 (real feed, real key, GitHub) | Not yet run: owner check after publishing |
 
 ## v0.1.0 security review
 

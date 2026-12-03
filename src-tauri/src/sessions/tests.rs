@@ -1042,6 +1042,211 @@ async fn a_resize_burst_reaches_the_shell_with_the_last_size() {
 }
 
 #[tokio::test]
+async fn the_file_panel_follows_the_shell_of_its_session() {
+    use crate::sftp_commands::{NavTarget, sftp_navigate, sftp_open};
+    let Some(s) = server() else { return };
+    let r = rig_for(&s, false);
+    let (ch, mut rec) = recorder();
+    let id = open_session(&r.st, r.node, ch, 80, 24).unwrap();
+    drive(&r, &mut rec, &id, &s, false).await;
+    let home = timeout(WAIT, sftp_open(&r.st, &id)).await.unwrap().unwrap();
+    let root = sftp_navigate(
+        &r.st,
+        &id,
+        NavTarget::Crumb {
+            listing: home.listing,
+            index: 0,
+        },
+    );
+    assert_eq!(timeout(WAIT, root).await.unwrap().unwrap().path, "/");
+
+    session_input(&r.st, &id, b"exit\n".to_vec()).unwrap();
+    rec.wait_state("disconnected").await;
+    assert_eq!(
+        sftp_open(&r.st, &id).await.unwrap_err().code,
+        "session_not_connected"
+    );
+
+    reconnect_session(&r.st, &id, 80, 24).unwrap();
+    drive(&r, &mut rec, &id, &s, false).await;
+    // the folder shown before the reconnect, over a new channel
+    let again = timeout(WAIT, sftp_open(&r.st, &id)).await.unwrap().unwrap();
+    assert_eq!(again.path, "/");
+    assert!(again.listing > home.listing);
+    close_session(&r.st, &id).unwrap();
+}
+
+#[tokio::test]
+async fn a_shell_that_exits_during_an_upload_keeps_the_tab() {
+    use crate::sftp_commands::{sftp_open, sftp_upload_paths};
+    let Some(s) = server() else { return };
+    let r = rig_for(&s, false);
+    let (ch, mut rec) = recorder();
+    let id = open_session(&r.st, r.node, ch, 80, 24).unwrap();
+    drive(&r, &mut rec, &id, &s, false).await;
+    // old enough that an exit with status 0 would count as clean
+    tokio::time::sleep(MIN_AUTO_CLOSE_SESSION).await;
+    let home = timeout(WAIT, sftp_open(&r.st, &id)).await.unwrap().unwrap();
+    let source = r._dir.path().join("fernjo-m16-upload");
+    std::fs::File::create(&source)
+        .unwrap()
+        .set_len(64 * 1024 * 1024)
+        .unwrap();
+    let dialog = async { Ok(Some(vec![source])) };
+    sftp_upload_paths(&r.st, &id, home.listing, dialog)
+        .await
+        .unwrap()
+        .expect("a job");
+    let deadline = Instant::now() + WAIT;
+    let mut typed = false;
+    let (mut disconnected, mut job) = (None, None);
+    while disconnected.is_none() || job.is_none() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let event = rec
+            .next(left)
+            .await
+            .unwrap_or_else(|| panic!("the session did not end; seen {:?}", rec.seen));
+        if !rec.output.is_empty() {
+            let bytes = std::mem::take(&mut rec.output);
+            let _ = session_ack(&r.st, &id, bytes.len());
+        }
+        match event["kind"].as_str() {
+            Some("job") if event["job"]["state"] == "running" && !typed => {
+                typed = true;
+                session_input(&r.st, &id, b"exit 0\n".to_vec()).unwrap();
+            }
+            Some("job") if event["job"]["state"] != "waiting" => {
+                if event["job"]["state"] != "running" {
+                    job = Some(event["job"].clone());
+                }
+            }
+            Some("state") if event["state"] == "disconnected" => disconnected = Some(event),
+            _ => {}
+        }
+    }
+    let disconnected = disconnected.unwrap();
+    assert_eq!(disconnected["exitStatus"], 0, "{disconnected}");
+    assert_eq!(disconnected["endedCleanly"], false, "{disconnected}");
+    let job = job.unwrap();
+    assert_eq!(job["state"], "failed", "{job}");
+    assert_eq!(
+        job["error"],
+        "The session has ended; reconnect the tab to work with files again."
+    );
+    close_session(&r.st, &id).unwrap();
+}
+
+/// A restored tab, which is a disconnected one.
+fn disconnected_tab(r: &Rig) -> String {
+    let (ch, _rec) = recorder();
+    let target = crate::open_tabs::TargetView {
+        node: Some(r.node),
+        quick: None,
+    };
+    crate::session_commands::restore_session(&r.st, target, ch, 80, 24).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_apps_end_waits_for_a_job_of_a_disconnected_tab() {
+    let r = rig("127.0.0.1", 1, "u", "p", false);
+    let files = r.st.sessions.files_of(&disconnected_tab(&r));
+    let gate = files.leave_a_job_returning().await;
+    assert!(files.has_unfinished());
+    let returns = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        drop(gate);
+    });
+    let started = Instant::now();
+    r.st.sessions.close_all_and_wait();
+    assert!(started.elapsed() >= Duration::from_millis(300));
+    assert!(!files.has_unfinished());
+    returns.join().unwrap();
+}
+
+/// A lost connection leaves no closed tab behind, so the app's end has to close the tabs itself:
+/// only that counts a job that is still returning.
+#[test]
+fn the_apps_exit_closes_every_tab_and_waits() {
+    let lib = include_str!("../lib.rs");
+    let run = &lib[lib.find(".run(|app, event|").unwrap()..];
+    let run = &run[..run.find("RunEvent::ExitRequested").unwrap()];
+    assert!(run.contains("RunEvent::Exit)"), "{run}");
+    assert!(run.contains("sessions.close_all_and_wait();"), "{run}");
+}
+
+#[tokio::test]
+async fn closing_a_reconnecting_tab_ends_its_connect_task_at_once() {
+    let r = rig("127.0.0.1", 1, "u", "p", false);
+    for (phase, at_once) in [
+        (Phase::Connecting, true),
+        (Phase::NeedsVault, true),
+        (Phase::Connected, false),
+    ] {
+        let id = disconnected_tab(&r);
+        // a job of the connection before is still returning, so the shutdown waits for it
+        let gate = r.st.sessions.files_of(&id).leave_a_job_returning().await;
+        let entry = r.st.sessions.entry(&id).unwrap();
+        entry.shared.set_phase(phase);
+        let (alive, mut ended) = tokio::sync::oneshot::channel::<()>();
+        *entry.task.lock().unwrap() = Some(tauri::async_runtime::spawn(async move {
+            let _alive = alive;
+            std::future::pending::<()>().await;
+        }));
+        close_session(&r.st, &id).unwrap();
+        let soon = timeout(Duration::from_millis(500), &mut ended).await;
+        assert_eq!(soon.is_ok(), at_once, "{phase:?}");
+        drop(gate);
+        if !at_once {
+            assert!(timeout(WAIT, ended).await.unwrap().is_err());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_closing_tab_reads_its_output_without_credit() {
+    let r = rig("127.0.0.1", 1, "u", "p", false);
+    let (ch, _rec) = recorder();
+    let id = crate::session_commands::restore_session(
+        &r.st,
+        crate::open_tabs::TargetView {
+            node: Some(r.node),
+            quick: None,
+        },
+        ch,
+        80,
+        24,
+    )
+    .unwrap();
+    let shared = Arc::clone(&r.st.sessions.entry(&id).unwrap().shared);
+    // the UI is behind: nothing more is read, so SFTP replies on the same connection would wait
+    shared
+        .flow
+        .lock()
+        .unwrap()
+        .on_sent(crate::session_flow::HIGH_WATER + 1);
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    let forwarding = {
+        let shared = Arc::clone(&shared);
+        tokio::spawn(async move { forward(&shared, rx, Instant::now()).await })
+    };
+    tx.send(SessionEvent::Output(vec![0; 8])).await.unwrap();
+    let held = tx.send_timeout(SessionEvent::Output(vec![0; 8]), Duration::from_millis(100));
+    assert!(held.await.is_err(), "output was read without credit");
+    // closing the tab: nobody will ever acknowledge, and the clean-up needs the connection
+    close_session(&r.st, &id).unwrap();
+    for _ in 0..8 {
+        timeout(WAIT, tx.send(SessionEvent::Output(vec![0; 64 * 1024])))
+            .await
+            .expect("the output is still held")
+            .unwrap();
+    }
+    tx.send(SessionEvent::Closed(CloseReason::ConnectionLost))
+        .await
+        .unwrap();
+    timeout(WAIT, forwarding).await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn host_key_prompt_is_emitted_and_answer_continues() {
     let Some(s) = server() else { return };
     let r = rig_for(&s, false);
@@ -1388,10 +1593,12 @@ fn the_confirmed_hosts_layer_is_the_device_file_or_memory_for_the_run() {
 
 fn entry_in(phase: Phase) -> Arc<Entry> {
     let (channel, _rec) = recorder();
+    let sink = Arc::new(Sink::new(channel));
     Arc::new(Entry {
         target: crate::connect_plan::Target::Node(uuid::Uuid::new_v4()),
         shared: Arc::new(Shared {
-            sink: Arc::new(Sink::new(channel)),
+            files: Arc::new(Files::new(Arc::clone(&sink))),
+            sink,
             hub: Arc::new(PromptHub::default()),
             flow: Mutex::new(FlowControl::default()),
             wake: Notify::new(),

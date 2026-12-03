@@ -4,6 +4,8 @@ mod clipboard;
 mod commands;
 mod connect_plan;
 mod data_folder;
+mod drag_origin;
+mod file_drop;
 mod idle_lock;
 mod import_commands;
 pub mod mac_menu;
@@ -13,6 +15,7 @@ mod rdp_commands;
 mod session_commands;
 mod session_flow;
 mod sessions;
+mod sftp_commands;
 mod state;
 mod sync_commands;
 mod sync_port;
@@ -69,6 +72,8 @@ pub fn run() {
             sync_runner::spawn_triggers(app.handle());
             updater::spawn(app.handle().clone());
             idle_lock::spawn(app.handle().clone());
+            // Linux: a drop of a drag the page started itself does not count
+            drag_origin::watch_main_window(app.handle());
             Ok(())
         })
         // A reload or a crashed page leaves its sessions running without a UI (the page's
@@ -82,6 +87,8 @@ pub fn run() {
                 state.sessions.close_all();
                 // a picked or inspected import must not outlive the page that asked for it
                 state.clear_pending();
+                // nor a drop the page that was told about it
+                state.file_drop.clear();
             }
         })
         // Closing the window ends every session, so ask first while one is connected. The dialog
@@ -93,6 +100,15 @@ pub fn run() {
             }
             if matches!(event, tauri::WindowEvent::Focused(true)) {
                 window.state::<AppState>().sync_wake.focus();
+            }
+            // files for the file panel: Rust keeps the paths, the page learns where they fell
+            if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop {
+                paths,
+                position,
+                ..
+            }) = event
+            {
+                file_drop::dropped(window, paths, *position);
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<AppState>();
@@ -172,12 +188,24 @@ pub fn run() {
             session_commands::handlers::open_external_url,
             rdp_commands::handlers::rdp_input,
             rdp_commands::handlers::rdp_clipboard,
+            sftp_commands::handlers::sftp_open,
+            sftp_commands::handlers::sftp_navigate,
+            sftp_commands::handlers::sftp_new_folder,
+            sftp_commands::handlers::sftp_rename,
+            sftp_commands::handlers::sftp_delete,
+            sftp_commands::handlers::sftp_download,
+            sftp_commands::handlers::sftp_upload,
+            sftp_commands::handlers::sftp_upload_dropped,
+            sftp_commands::handlers::sftp_cancel,
+            sftp_commands::handlers::sftp_answer,
+            sftp_commands::handlers::sftp_clear_finished,
             import_commands::handlers::import_pick,
             import_commands::handlers::import_inspect,
             import_commands::handlers::import_apply,
             import_commands::handlers::import_cancel,
             import_commands::handlers::export_connections,
             import_commands::handlers::export_backup,
+            import_commands::handlers::export_mremoteng,
             sync_commands::handlers::sync_status,
             sync_commands::handlers::sync_setup,
             sync_commands::handlers::sync_pairing_code,
@@ -197,6 +225,13 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building fernjo")
         .run(|app, event| {
+            // The last point before the process ends, also for "Restart now": a tab closed just
+            // before, or a tab whose connection was lost, may still be removing the temporary
+            // files of its transfers. Closing every tab counts both, and this waits for them (at
+            // most a moment).
+            if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<AppState>().sessions.close_all_and_wait();
+            }
             // A quit that is not a window close asks like the window close does. An explicit
             // exit code is never intercepted. (Cmd+Q on macOS closes the window, `mac_menu`.)
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
@@ -260,6 +295,8 @@ pub(crate) fn ask_to_close(window: &tauri::Window, connected: usize, then: sessi
                 // an install confirmed after the download was replaced ends nothing
                 if confirmed && updater::commit_confirmed(then, &window.state::<AppState>().updater)
                 {
+                    // never waits here: a close during such a wait would be let through. The
+                    // wait for transfers is at `RunEvent::Exit` and before an install.
                     window.state::<AppState>().sessions.close_all();
                     sync_runner::finish_after_push(window.clone(), then);
                 }

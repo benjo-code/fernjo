@@ -305,6 +305,14 @@ export interface Api {
   /** Opens the save dialog and writes the file; `null` when it was cancelled. */
   exportConnections(): Promise<ExportInfo | null>;
   exportBackup(password: string): Promise<ExportInfo | null>;
+  /**
+   * Writes the folder (`null` = everything) as an mRemoteNG file. A password is the file's
+   * master password and means "with passwords".
+   */
+  exportMremoteng(
+    folderId: string | null,
+    password: string | null,
+  ): Promise<MremotengExport | null>;
   syncStatus(): Promise<SyncStatus>;
   /** `caPem` is `null` when the hub's certificate comes from a public CA. */
   syncSetup(
@@ -336,6 +344,97 @@ export interface Api {
   onSyncStatus(handler: (status: SyncStatus) => void): Promise<() => void>;
   /** Subscribes to the `vault-status` event (Rust locked the vault); resolves with the unsubscribe function. */
   onVaultStatus(handler: (status: VaultStatus) => void): Promise<() => void>;
+  // The file panel of an SSH session (wire contract in `sftp_commands.rs`). The four listing
+  // calls can reject with `cancelled` when a newer one overtook them.
+  /** Opens the panel's channel and lists the folder shown last, or the home folder. */
+  sftpOpen(id: string): Promise<RemoteListing>;
+  sftpNavigate(id: string, to: NavTarget): Promise<RemoteListing>;
+  /** Answers the shown folder read again; the folder may exist although the call failed. */
+  sftpNewFolder(id: string, listing: number, name: string): Promise<RemoteListing>;
+  /** Never replaces; the entry may have its new name although the call failed. */
+  sftpRename(id: string, listing: number, index: number, name: string): Promise<RemoteListing>;
+  /** Starts a job and resolves with its id; the job itself arrives on the session channel. */
+  sftpDelete(id: string, listing: number, indices: number[]): Promise<number>;
+  /** Asks for the target folder in a native dialog; `null` when it was cancelled. */
+  sftpDownload(id: string, listing: number, indices: number[]): Promise<number | null>;
+  /** Asks for files or a folder in a native dialog; `null` when it was cancelled. */
+  sftpUpload(id: string, listing: number, kind: UploadKind): Promise<number | null>;
+  /** Uploads the files of a drop (`onFilesDrop`) into the folder of the listing. */
+  sftpUploadDropped(id: string, listing: number, dropId: number): Promise<number>;
+  sftpCancel(id: string, job: number): Promise<void>;
+  sftpAnswer(id: string, job: number, question: number, answer: OverwriteAnswer): Promise<void>;
+  /** Takes the finished jobs off the list and resolves with their ids. */
+  sftpClearFinished(id: string): Promise<number[]>;
+  /** Subscribes to the `files-drop` event; resolves with the function that unsubscribes. */
+  onFilesDrop(handler: (drop: DropNotice) => void): Promise<() => void>;
+}
+
+/** An entry of a remote folder. The name is for showing only. */
+export interface RemoteEntry {
+  name: string;
+  kind: "folder" | "file" | "link" | "other";
+  /** Bytes; `null` when the server sent none. */
+  size: number | null;
+  /** Seconds since 1970; `null` when the server sent none. */
+  modified: number | null;
+}
+
+/** A remote folder as it was read. Entries are addressed by (`listing`, index). */
+export interface RemoteListing {
+  listing: number;
+  path: string;
+  /** `"/"`, then one name per level. */
+  crumbs: string[];
+  entries: RemoteEntry[];
+  /** There are more entries than are listed. */
+  truncated: boolean;
+  /** Entries left out because their names cannot be used. */
+  leftOut: number;
+}
+
+/** Where the file panel goes. */
+export type NavTarget =
+  | { to: "entry"; listing: number; index: number }
+  | { to: "up" }
+  | { to: "crumb"; listing: number; index: number }
+  | { to: "refresh" }
+  | { to: "path"; text: string };
+
+export type UploadKind = "files" | "folder";
+
+export type JobState = "waiting" | "running" | "done" | "failed" | "cancelled";
+
+/** One transfer or delete of a session, sent whole on every change. */
+export interface TransferJob {
+  /** Counts up within the tab and is never used twice. */
+  id: number;
+  op: "download" | "upload" | "delete";
+  label: string;
+  state: JobState;
+  filesDone: number;
+  filesTotal: number;
+  bytesDone: number;
+  bytesTotal: number;
+  /** The name being worked on; empty unless the job runs. */
+  current: string;
+  /** A sentence, only for `failed`. */
+  error: string | null;
+  /** Empty until the job is finished. */
+  report: string[];
+  /** Report lines that were not kept. */
+  moreLines: number;
+  /** What the running job waits for an answer to. */
+  question: { id: number; name: string; linkTarget: boolean } | null;
+}
+
+export type OverwriteAnswer = "replace" | "skip" | "replaceAll" | "skipAll" | "cancel";
+
+/** The `files-drop` event: files were dropped on the window at this position (CSS pixels). */
+export interface DropNotice {
+  id: number;
+  count: number;
+  x: number;
+  y: number;
 }
 
 export type UpdateState =
@@ -479,6 +578,12 @@ export interface ExportInfo {
   droppedCredentials: number;
 }
 
+export interface MremotengExport {
+  fileName: string;
+  /** What the format could not carry; `counts.credentials` is the passwords written. */
+  report: Report;
+}
+
 export type SessionState = "connecting" | "needsVault" | "connected" | "disconnected";
 
 /** What the user is asked. Never contains a secret. */
@@ -533,7 +638,9 @@ export type SessionEvent =
    * RDP: the effective settings of the plan this attempt uses (first event of every attempt). The
    * clipboard marker and the clipboard sync follow `clipboard`; `host` is named in the marker.
    */
-  | { kind: "rdpSettings"; clipboard: boolean; host: string };
+  | { kind: "rdpSettings"; clipboard: boolean; host: string }
+  /** SSH: a job of the file panel changed. */
+  | { kind: "job"; job: TransferJob };
 
 /** One keyboard or mouse event for an RDP session; coordinates are desktop pixels. */
 export type RdpInputEvent =

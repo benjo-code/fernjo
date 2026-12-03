@@ -1,6 +1,14 @@
 import { listen } from "@tauri-apps/api/event";
 import { Channel, invoke, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
-import type { Api, ApiError, SessionEvent, SyncStatus, UpdateStatus, VaultStatus } from "./types";
+import type {
+  Api,
+  ApiError,
+  DropNotice,
+  SessionEvent,
+  SyncStatus,
+  UpdateStatus,
+  VaultStatus,
+} from "./types";
 
 export type { Api } from "./types";
 
@@ -96,6 +104,7 @@ export const tauriApi: Api = {
   importCancel: () => call("import_cancel"),
   exportConnections: () => call("export_connections"),
   exportBackup: (password) => call("export_backup", { password }),
+  exportMremoteng: (folderId, password) => call("export_mremoteng", { folderId, password }),
   syncStatus: () => call("sync_status"),
   syncSetup: (url, secret, caPem, deviceName) =>
     call("sync_setup", { url, secret, caPem, deviceName }),
@@ -116,4 +125,16 @@ export const tauriApi: Api = {
   onUpdateStatus: (handler) => listen<UpdateStatus>("update-status", (e) => handler(e.payload)),
   onSyncStatus: (handler) => listen<SyncStatus>("sync-status", (e) => handler(e.payload)),
   onVaultStatus: (handler) => listen<VaultStatus>("vault-status", (e) => handler(e.payload)),
+  sftpOpen: (id) => call("sftp_open", { id }),
+  sftpNavigate: (id, to) => call("sftp_navigate", { id, to }),
+  sftpNewFolder: (id, listing, name) => call("sftp_new_folder", { id, listing, name }),
+  sftpRename: (id, listing, index, name) => call("sftp_rename", { id, listing, index, name }),
+  sftpDelete: (id, listing, indices) => call("sftp_delete", { id, listing, indices }),
+  sftpDownload: (id, listing, indices) => call("sftp_download", { id, listing, indices }),
+  sftpUpload: (id, listing, kind) => call("sftp_upload", { id, listing, kind }),
+  sftpUploadDropped: (id, listing, dropId) => call("sftp_upload_dropped", { id, listing, dropId }),
+  sftpCancel: (id, job) => call("sftp_cancel", { id, job }),
+  sftpAnswer: (id, job, question, answer) => call("sftp_answer", { id, job, question, answer }),
+  sftpClearFinished: (id) => call("sftp_clear_finished", { id }),
+  onFilesDrop: (handler) => listen<DropNotice>("files-drop", (e) => handler(e.payload)),
 };

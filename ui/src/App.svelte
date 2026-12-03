@@ -1,21 +1,24 @@
 <script lang="ts">
-  import { onDestroy, onMount, untrack } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import { tauriApi, toApiError } from "./lib/api";
   import ConfirmDialog from "./lib/components/ConfirmDialog.svelte";
   import SettingsDialog from "./lib/components/SettingsDialog.svelte";
   import ImportDialog from "./lib/components/ImportDialog.svelte";
+  import OverwriteDialog from "./lib/components/OverwriteDialog.svelte";
   import PropertiesPanel from "./lib/components/PropertiesPanel.svelte";
   import SessionArea from "./lib/components/SessionArea.svelte";
   import Sidebar from "./lib/components/Sidebar.svelte";
   import TabStrip from "./lib/components/TabStrip.svelte";
   import VaultManager from "./lib/components/VaultManager.svelte";
   import { startActivityHeartbeat } from "./lib/activity";
+  import { dropTarget, FilesStore } from "./lib/files.svelte";
   import { ImportStore } from "./lib/import.svelte";
   import { OpenTabsStore } from "./lib/open-tabs.svelte";
   import { LayoutStore, SIDEBAR_DEFAULT } from "./lib/layout.svelte";
   import { findNode } from "./lib/rows";
   import { SessionStore } from "./lib/sessions.svelte";
-  import { isMac, routeKey } from "./lib/shortcuts";
+  import { isMac, isReloadKey, REFRESH_KEY, routeKey } from "./lib/shortcuts";
+  import { keepsNativeMenu } from "./lib/context-menu";
   import { tabToClose } from "./lib/tabs";
   import { TreeStore } from "./lib/store.svelte";
   import { SyncStore } from "./lib/sync.svelte";
@@ -25,7 +28,7 @@
   import { RESEED_CONFIRM } from "./lib/sync-line";
   import { TerminalSettingsStore } from "./lib/terminal-settings.svelte";
   import { ThemeStore } from "./lib/theme.svelte";
-  import type { Api, Protocol, TerminalSettings } from "./lib/types";
+  import type { Api, DropNotice, Protocol, TerminalSettings } from "./lib/types";
   import { VaultStore } from "./lib/vault.svelte";
 
   let { api = tauriApi }: { api?: Api } = $props();
@@ -40,11 +43,18 @@
   const terminal = new TerminalSettingsStore(api);
 
   // svelte-ignore state_referenced_locally
+  const files: FilesStore = new FilesStore(
+    api,
+    (tabId) => sessions.tabs.find((t) => t.id === tabId)?.sessionId ?? null,
+  );
+
+  // svelte-ignore state_referenced_locally
   const sessions = new SessionStore(
     api,
     (id) => findNode(store.children, id)?.name ?? "Session",
     () => (terminal.info ?? DEFAULT_TERMINAL).closeOnExit,
     protocolOf,
+    files,
   );
 
   // svelte-ignore state_referenced_locally
@@ -197,6 +207,52 @@
     });
   });
 
+  const activeTab = $derived(sessions.tabs.find((t) => t.id === sessions.activeId));
+  const filesOpen = $derived(activeTab ? files.of(activeTab.id).open : false);
+  // a connected SSH tab; an open panel can always be closed again, also after the connection went
+  const filesEnabled = $derived(
+    view !== "vault" &&
+      activeTab?.protocol === "ssh" &&
+      (activeTab.state === "connected" || filesOpen),
+  );
+
+  let sessionArea: SessionArea | undefined = $state();
+
+  function toggleFiles() {
+    if (!filesEnabled) return;
+    const { id } = activeTab!;
+    // closing takes the focused element with it (the panel, or its context menu): the keyboard
+    // goes back to the terminal instead of nowhere
+    const inside =
+      filesOpen && document.activeElement?.closest("[data-files-panel], [role='menu']") != null;
+    files.toggle(id);
+    if (inside) void tick().then(() => sessionArea?.focusTerminal(id));
+  }
+
+  /** A dialog is open and owns the window. */
+  function modalOpen(): boolean {
+    return (
+      folderOpen ||
+      importOpen ||
+      sessions.closeRequest !== null ||
+      document.querySelector("[aria-modal='true']") !== null
+    );
+  }
+
+  // Files dropped on the window go to the server only from the panel that is seen: the one of the
+  // tab in front. Rust keeps the paths; a drop that is not used here expires there.
+  function onfilesdrop({ id, x, y }: DropNotice) {
+    const tabId = dropTarget(document.elementFromPoint(x, y));
+    if (tabId === null || tabId !== sessions.activeId || modalOpen()) return;
+    if (files.of(tabId).open) void files.uploadDropped(tabId, id);
+  }
+
+  onMount(() => {
+    // without the event there is no drop; the Upload button still works
+    const listening = api.onFilesDrop(onfilesdrop).catch(() => () => {});
+    return () => void listening.then((stop) => stop()).catch(() => {});
+  });
+
   let sidebar: Sidebar | undefined = $state();
 
   // Asks the manager to start on the new-credential form; a fresh token each time, so it also
@@ -215,14 +271,43 @@
   }
 
   /**
-   * Only the app chords are handled here: tab switching, full screen, closing and the filter. Copy,
-   * paste and search belong to the terminal controller, which leaves the app chords unhandled so
-   * they get here. A remote desktop keeps every key except full screen and the tab switch.
+   * F5 and Ctrl+R load the page again in the web view, which ends every session: they are swallowed
+   * everywhere but in a remote desktop, which sends them on, and in a terminal the ones it turns
+   * into input (F5, and Ctrl+R, which searches a shell's history). Ctrl+Shift+R and Cmd+R give a
+   * terminal no input, so it would let the page reload: those are swallowed there too. In the
+   * capture phase, so that a component which keeps a key to itself (a dialog, the tree's rename
+   * field) cannot let one through. The browser's Refresh key is neither a shell's nor a remote
+   * machine's, so it is swallowed everywhere.
+   */
+  function onreloadkey(e: KeyboardEvent) {
+    const mac = isMac();
+    const target = e.target instanceof Element ? e.target : null;
+    if (!isReloadKey(e, mac)) return;
+    if (e.key !== REFRESH_KEY) {
+      if (target?.closest("[data-remote-desktop]")) return;
+      const typed = e.key === "F5" || (!e.shiftKey && !(mac && e.metaKey));
+      if (typed && target?.closest(".xterm")) return;
+    }
+    e.preventDefault();
+  }
+
+  /**
+   * The web view's page menu offers "Reload", so it is held back everywhere but where its menu
+   * has a use and no reload. Last in line: what has a menu of its own has held it back already.
+   */
+  function oncontextmenu(e: MouseEvent) {
+    if (!keepsNativeMenu(e)) e.preventDefault();
+  }
+
+  /**
+   * Only the app chords are handled here: tab switching, full screen, closing, the files and the
+   * filter. Copy, paste and search belong to the terminal controller, which leaves the app chords
+   * unhandled so they get here. A remote desktop keeps every key except full screen and the tab
+   * switch.
    */
   function onkeydown(e: KeyboardEvent) {
     // a modal (settings, any confirm dialog) owns the keyboard; so does anything that handled the key
-    if (e.defaultPrevented || folderOpen || importOpen || sessions.closeRequest) return;
-    if (document.querySelector("[aria-modal='true']")) return;
+    if (e.defaultPrevented || modalOpen()) return;
     const target = e.target instanceof Element ? e.target : null;
     const focus = target?.closest(".xterm")
       ? "terminal"
@@ -246,6 +331,8 @@
         return;
       }
       sessions.requestClose(closing);
+    } else if (action === "toggleFiles") {
+      if (!e.repeat) toggleFiles();
     } else if (action === "focusFilter") {
       sidebar?.focusFilter();
     } else if (action === "quickConnect") {
@@ -289,7 +376,9 @@
   onresize={() => (layout.viewportWidth = window.innerWidth)}
   onpagehide={endSessions}
   onbeforeunload={endSessions}
+  onkeydowncapture={onreloadkey}
   {onkeydown}
+  {oncontextmenu}
 />
 
 <div
@@ -325,7 +414,15 @@
   </Sidebar>
   <main class="main">
     {#if sessions.tabs.length > 0 && !sessions.remoteFullscreen}
-      <TabStrip {sessions} {protocolOf} onreconnectall={() => sessions.reconnectAll(ensureVault)} />
+      <TabStrip
+        {sessions}
+        {protocolOf}
+        {filesEnabled}
+        {filesOpen}
+        {files}
+        onfiles={toggleFiles}
+        onreconnectall={() => sessions.reconnectAll(ensureVault)}
+      />
     {/if}
     <div class="content">
       {#if view === "vault"}
@@ -337,7 +434,15 @@
         />
       {/if}
       {#if sessions.tabs.length > 0}
-        <SessionArea {sessions} {vault} settings={terminalSettings} hidden={view === "vault"} />
+        <SessionArea
+          bind:this={sessionArea}
+          {sessions}
+          {vault}
+          {files}
+          {layout}
+          settings={terminalSettings}
+          hidden={view === "vault"}
+        />
       {:else if view !== "vault"}
         {#if store.loadError || !store.loaded}
           <!-- nothing to say until the tree is there (the notice bar explains a load failure) -->
@@ -413,6 +518,8 @@
 {#if importOpen}
   <ImportDialog store={importer} {vault} tree={store} {sync} onclose={() => (importOpen = false)} />
 {/if}
+
+<OverwriteDialog {files} titleOf={(id) => sessions.tabs.find((t) => t.id === id)?.title ?? ""} />
 
 <style>
   .shell {

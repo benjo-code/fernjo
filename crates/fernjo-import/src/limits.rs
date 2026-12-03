@@ -39,6 +39,15 @@ pub fn clean(s: &str, max: usize, keep_newlines: bool) -> String {
     cut_chars(&kept, max)
 }
 
+/// `s` without what [`clean`] removes and without U+FFFE and U+FFFF, which XML does not allow.
+/// Nothing is cut.
+pub(crate) fn clean_for_xml(s: &str, keep_newlines: bool) -> String {
+    // never more characters than bytes, so this length cuts nothing
+    let mut out = clean(s, s.len(), keep_newlines);
+    out.retain(|c| !matches!(c, '\u{FFFE}' | '\u{FFFF}'));
+    out
+}
+
 /// What `sanitize_nodes` changed, for one aggregate report line.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Cleaned {

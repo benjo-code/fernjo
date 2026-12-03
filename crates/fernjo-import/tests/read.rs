@@ -483,7 +483,9 @@ fn encrypt(plain: &str, password: &str, iterations: u32) -> String {
     let salt = [7u8; 16];
     let nonce = [9u8; 16];
     let mut derived = [0u8; 32];
-    pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password.as_bytes(), &salt, iterations, &mut derived);
+    // one byte per character, as mRemoteNG takes a password
+    let password: Vec<u8> = password.chars().map(|c| u8::try_from(c).unwrap()).collect();
+    pbkdf2::pbkdf2_hmac::<sha1::Sha1>(&password, &salt, iterations, &mut derived);
     let cipher = aes_gcm::AesGcm::<Aes256, U16>::new_from_slice(&derived).unwrap();
     let sealed = cipher
         .encrypt(
@@ -500,12 +502,85 @@ fn encrypt(plain: &str, password: &str, iterations: u32) -> String {
     base64::engine::general_purpose::STANDARD.encode(raw)
 }
 
-fn full_file(inner: &str) -> String {
+/// A file under `password` whose `Protected` holds `marker`; `body` is encrypted as a whole with
+/// `full_file`.
+fn protected_file(marker: &str, password: &str, full_file: bool, body: &str) -> String {
+    let body = if full_file {
+        encrypt(body, password, 1000)
+    } else {
+        body.to_owned()
+    };
     format!(
-        r#"<?xml version="1.0" encoding="utf-8"?><Connections Name="Connections" Export="false" EncryptionEngine="AES" BlockCipherMode="GCM" KdfIterations="1000" FullFileEncryption="true" Protected="{}" ConfVersion="2.6">{}</Connections>"#,
-        encrypt("ThisIsNotProtected", "mR3m", 1000),
-        encrypt(inner, "mR3m", 1000)
+        r#"<?xml version="1.0" encoding="utf-8"?><Connections Name="Connections" Export="false" EncryptionEngine="AES" BlockCipherMode="GCM" KdfIterations="1000" FullFileEncryption="{full_file}" Protected="{}" ConfVersion="2.6">{body}</Connections>"#,
+        encrypt(marker, password, 1000),
     )
+}
+
+fn full_file(inner: &str) -> String {
+    protected_file("ThisIsNotProtected", "mR3m", true, inner)
+}
+
+#[test]
+fn a_file_saved_with_a_password_of_its_own_opens_with_it() {
+    // mRemoteNG writes `ThisIsProtected` into such a file, not `ThisIsNotProtected`
+    let own = "own key ünï";
+    let node = format!(
+        r#"<Node Name="n" Type="Connection" Hostname="h" Protocol="SSH2" Password="{}"/>"#,
+        encrypt("node password", own, 1000)
+    );
+    for full in [false, true] {
+        let text = protected_file("ThisIsProtected", own, full, &node);
+        let doc = read(text.as_bytes(), Some(&key(own))).unwrap();
+        assert_eq!(doc.nodes.len(), 1, "full file: {full}");
+        assert_eq!(
+            doc.nodes[0].password.as_ref().map(|p| p.as_str()),
+            Some("node password")
+        );
+        assert_eq!(
+            read(text.as_bytes(), None).unwrap_err(),
+            ImportError::KeyNeeded
+        );
+        assert_eq!(
+            read(text.as_bytes(), Some(&key("wrong"))).unwrap_err(),
+            ImportError::WrongKey
+        );
+    }
+}
+
+#[test]
+fn only_the_two_marker_words_prove_a_key() {
+    let node = r#"<Node Name="n" Type="Connection" Hostname="h" Protocol="SSH2"/>"#;
+    for marker in ["ThisIsProtected", "ThisIsNotProtected"] {
+        for password in ["mR3m", "own key"] {
+            let text = protected_file(marker, password, false, node);
+            assert!(read(text.as_bytes(), Some(&key(password))).is_ok());
+        }
+        // under the default key nothing is asked for
+        let text = protected_file(marker, "mR3m", false, node);
+        assert!(read(text.as_bytes(), None).is_ok(), "{marker}");
+    }
+    for marker in [
+        "",
+        "ThisIsProtected ",
+        "thisisprotected",
+        "ThisIsNot",
+        "other",
+    ] {
+        for full in [false, true] {
+            let text = protected_file(marker, "own key", full, node);
+            assert_eq!(
+                read(text.as_bytes(), Some(&key("own key"))).unwrap_err(),
+                ImportError::WrongKey,
+                "{marker:?}"
+            );
+            let text = protected_file(marker, "mR3m", full, node);
+            assert_eq!(
+                read(text.as_bytes(), None).unwrap_err(),
+                ImportError::KeyNeeded,
+                "{marker:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -714,10 +789,12 @@ fn values_exactly_at_their_caps_are_read_unchanged() {
     };
     assert_eq!(children[0].name, name);
     assert_eq!(children[0].description, descr);
-    // nothing was cut, so no line says so (the domain line is the unrelated "no password" one)
-    let lines = p.report.partial.iter().chain(&p.report.problems);
-    assert!(lines.clone().all(|l| !l.text.contains("longer than")));
-    assert_eq!(lines.count(), 1);
+    assert_eq!(
+        children[0].settings.domain.as_deref(),
+        Some(domain.as_str())
+    );
+    // nothing was cut, so there is no line at all
+    assert_eq!(p.report.partial.iter().chain(&p.report.problems).count(), 0);
 }
 
 #[test]

@@ -1,7 +1,14 @@
 <script lang="ts">
   import type { Report, ReportLine } from "../types";
 
-  let { report }: { report: Report } = $props();
+  let {
+    report,
+    credentialWords = ["credential", "credentials"],
+  }: {
+    report: Report;
+    /** Singular and plural of what `counts.credentials` counts. */
+    credentialWords?: [string, string];
+  } = $props();
 
   const uid = $props.id();
 
@@ -10,7 +17,7 @@
 
   const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
   const summary = $derived(
-    `${plural(c.folders, "folder", "folders")}, ${plural(connections, "connection", "connections")} (${c.ssh} SSH, ${c.rdp} RDP), ${plural(c.credentials, "credential", "credentials")}${c.sharedCredentials > 0 ? ` (${c.sharedCredentials} shared)` : ""}`,
+    `${plural(c.folders, "folder", "folders")}, ${plural(connections, "connection", "connections")} (${c.ssh} SSH, ${c.rdp} RDP), ${plural(c.credentials, ...credentialWords)}${c.sharedCredentials > 0 ? ` (${c.sharedCredentials} shared)` : ""}`,
   );
 
   // collapsed until opened; the lines are Rust's text, shown as they are

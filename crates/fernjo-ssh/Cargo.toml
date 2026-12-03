@@ -10,13 +10,17 @@ publish.workspace = true
 
 [dependencies]
 russh.workspace = true
-tokio.workspace = true
+russh-sftp.workspace = true
+tokio = { workspace = true, features = ["fs"] }
 secrecy.workspace = true
 thiserror.workspace = true
 hmac = "0.13"
 sha1 = "0.11"
 data-encoding = "2"
 fernjo-fs.workspace = true
+getrandom.workspace = true
+unicode-normalization.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

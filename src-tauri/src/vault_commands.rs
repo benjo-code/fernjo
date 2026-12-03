@@ -730,8 +730,8 @@ mod tests {
     use super::*;
     use crate::commands::{self, CommandError};
     use crate::import_commands::{
-        ApplyOptions, ImportKind, export_backup_to, export_connections_to, import_apply,
-        import_begin, import_cancel, import_inspect,
+        ApplyOptions, ImportKind, export_backup_to, export_connections_to, export_mremoteng_to,
+        import_apply, import_begin, import_cancel, import_inspect,
     };
     use fernjo_core::{NodeId, Protocol};
     use fernjo_vault::{
@@ -1847,6 +1847,34 @@ mod tests {
             .unwrap()
     }
 
+    use tauri::async_runtime::block_on;
+
+    /// Runs a file panel command that must answer a listing.
+    fn listed(
+        command: impl Future<Output = Result<crate::sftp_commands::ListingView, CommandError>>,
+    ) -> String {
+        let out = j(block_on(command));
+        assert!(out.contains("\"listing\""), "{out}");
+        out
+    }
+
+    /// Downloads `notes.txt` of a file panel session into `target`, as chosen in the dialog.
+    fn download_notes(
+        st: &AppState,
+        id: &str,
+        target: &std::path::Path,
+    ) -> Result<Option<u64>, CommandError> {
+        let open = block_on(crate::sftp_commands::sftp_open(st, id)).unwrap();
+        let notes = open.entries.iter().position(|e| e.name == "notes.txt");
+        block_on(crate::sftp_commands::sftp_download_to(
+            st,
+            id,
+            open.listing,
+            vec![notes.expect("notes.txt")],
+            async { Ok(Some(target.to_path_buf())) },
+        ))
+    }
+
     type Call = Box<dyn Fn(&World) -> String>;
 
     /// Every command function, called with sentinel secrets in play. When a command is
@@ -2101,6 +2129,132 @@ mod tests {
                 ));
                 format!("{r}{}", dump(&events))
             }),
+            // the file panel, on a session with a fake SFTP server: each call answers a listing
+            entry("sftp_open", |w| {
+                let id = crate::sftp_commands::tests::guard_session(&w.st);
+                listed(crate::sftp_commands::sftp_open(&w.st, &id))
+            }),
+            entry("sftp_navigate", |w| {
+                let id = crate::sftp_commands::tests::guard_session(&w.st);
+                listed(crate::sftp_commands::sftp_navigate(
+                    &w.st,
+                    &id,
+                    crate::sftp_commands::NavTarget::Refresh {},
+                ))
+            }),
+            entry("sftp_new_folder", |w| {
+                let id = crate::sftp_commands::tests::guard_session(&w.st);
+                let open = block_on(crate::sftp_commands::sftp_open(&w.st, &id)).unwrap();
+                listed(crate::sftp_commands::sftp_new_folder(
+                    &w.st,
+                    &id,
+                    open.listing,
+                    "new".into(),
+                ))
+            }),
+            entry("sftp_rename", |w| {
+                let id = crate::sftp_commands::tests::guard_session(&w.st);
+                let open = block_on(crate::sftp_commands::sftp_open(&w.st, &id)).unwrap();
+                listed(crate::sftp_commands::sftp_rename(
+                    &w.st,
+                    &id,
+                    open.listing,
+                    0,
+                    "renamed".into(),
+                ))
+            }),
+            // the transfer queue: each job runs to its end, and its events are scanned too
+            entry("sftp_delete", |w| {
+                use crate::sftp_commands::tests::{guard_events, guard_session_with_events};
+                let (id, events) = guard_session_with_events(&w.st);
+                let open = block_on(crate::sftp_commands::sftp_open(&w.st, &id)).unwrap();
+                let r = crate::sftp_commands::sftp_delete(&w.st, &id, open.listing, vec![0]);
+                assert!(r.is_ok(), "{r:?}");
+                format!("{}{}", j(r), guard_events(&w.st, &id, &events))
+            }),
+            entry("sftp_download_to", |w| {
+                use crate::sftp_commands::tests::{guard_events, guard_session_with_events};
+                let (id, events) = guard_session_with_events(&w.st);
+                let target = tempfile::tempdir().unwrap();
+                let r = download_notes(&w.st, &id, target.path());
+                assert!(matches!(r, Ok(Some(_))), "{r:?}");
+                let seen = guard_events(&w.st, &id, &events);
+                assert!(target.path().join("notes.txt").exists(), "{seen}");
+                format!("{}{seen}", j(r))
+            }),
+            entry("sftp_upload_paths", |w| {
+                use crate::sftp_commands::tests::{guard_events, guard_session_with_events};
+                let (id, events) = guard_session_with_events(&w.st);
+                let source = w._dir.path().join("table-upload");
+                fs::write(&source, "x").unwrap();
+                let open = block_on(crate::sftp_commands::sftp_open(&w.st, &id)).unwrap();
+                let r = block_on(crate::sftp_commands::sftp_upload_paths(
+                    &w.st,
+                    &id,
+                    open.listing,
+                    async { Ok(Some(vec![source])) },
+                ));
+                assert!(matches!(r, Ok(Some(_))), "{r:?}");
+                format!("{}{}", j(r), guard_events(&w.st, &id, &events))
+            }),
+            entry("sftp_upload_dropped", |w| {
+                use crate::sftp_commands::tests::{guard_events, guard_session_with_events};
+                let (id, events) = guard_session_with_events(&w.st);
+                let source = w._dir.path().join("table-drop");
+                fs::write(&source, "x").unwrap();
+                let open = block_on(crate::sftp_commands::sftp_open(&w.st, &id)).unwrap();
+                let drop_id = w.st.file_drop.put(vec![source], std::time::Instant::now());
+                let r = block_on(crate::sftp_commands::sftp_upload_dropped(
+                    &w.st,
+                    &id,
+                    open.listing,
+                    drop_id,
+                ));
+                assert!(r.is_ok(), "{r:?}");
+                format!("{}{}", j(r), guard_events(&w.st, &id, &events))
+            }),
+            entry("sftp_cancel", |w| {
+                use crate::sftp_commands::tests::guard_session_with_events;
+                let (id, events) = guard_session_with_events(&w.st);
+                let open = block_on(crate::sftp_commands::sftp_open(&w.st, &id)).unwrap();
+                let job =
+                    crate::sftp_commands::sftp_delete(&w.st, &id, open.listing, vec![0]).unwrap();
+                let r = crate::sftp_commands::sftp_cancel(&w.st, &id, job);
+                assert!(r.is_ok(), "{r:?}");
+                format!("{}{}", j(r), dump(&events))
+            }),
+            entry("sftp_answer", |w| {
+                use crate::sftp_commands::tests::{guard_events, guard_session_with_events};
+                let (id, events) = guard_session_with_events(&w.st);
+                let target = tempfile::tempdir().unwrap();
+                fs::write(target.path().join("notes.txt"), "mine").unwrap();
+                let job = download_notes(&w.st, &id, target.path()).unwrap().unwrap();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while !dump(&events).contains("\"question\":{") {
+                    assert!(std::time::Instant::now() < deadline, "no question");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                // the first question of a session
+                let r = crate::sftp_commands::sftp_answer(
+                    &w.st,
+                    &id,
+                    job,
+                    1,
+                    crate::sftp_commands::OverwriteAnswer::Skip,
+                );
+                assert!(r.is_ok(), "{r:?}");
+                format!("{}{}", j(r), guard_events(&w.st, &id, &events))
+            }),
+            entry("sftp_clear_finished", |w| {
+                use crate::sftp_commands::tests::{guard_events, guard_session_with_events};
+                let (id, events) = guard_session_with_events(&w.st);
+                let open = block_on(crate::sftp_commands::sftp_open(&w.st, &id)).unwrap();
+                crate::sftp_commands::sftp_delete(&w.st, &id, open.listing, vec![0]).unwrap();
+                let seen = guard_events(&w.st, &id, &events);
+                let r = crate::sftp_commands::sftp_clear_finished(&w.st, &id);
+                assert_eq!(r.as_deref().ok(), Some(&[1][..]), "{r:?}");
+                format!("{}{seen}", j(r))
+            }),
             entry("import_inspect", |w| {
                 let xml = w._dir.path().join("table.xml");
                 fs::write(&xml, CUSTOM_KEY_XML).unwrap();
@@ -2191,6 +2345,32 @@ mod tests {
                 // locked vault: refused with a code; otherwise the file exists
                 assert!(out.exists() || r.contains("vault_locked"), "{r}");
                 r
+            }),
+            entry("export_mremoteng_to", |w| {
+                let elsewhere = tempfile::tempdir().unwrap();
+                let mut seen = String::new();
+                for (name, password) in [("plain.xml", None), ("secret.xml", Some(sec(EXPORT_PW)))]
+                {
+                    let out = elsewhere.path().join(name);
+                    let r = export_mremoteng_to(&w.st, &out, None, password.as_ref());
+                    match &r {
+                        // the written file is scanned like a response; positive control: with
+                        // a password, the one password entry of the world really is in it
+                        Ok(done) => {
+                            let passwords = usize::from(password.is_some());
+                            assert_eq!(done.report.counts.credentials, passwords);
+                            seen.push_str(&fs::read_to_string(&out).unwrap());
+                        }
+                        // only a password export of a locked vault is refused
+                        Err(e) => {
+                            assert!(password.is_some() && e.code == "vault_needed", "{e:?}");
+                            assert!(!out.exists());
+                        }
+                    }
+                    seen.push_str(&format!("{r:?}"));
+                    seen.push_str(&j(r));
+                }
+                seen
             }),
             entry("apply_data_folder", |w| {
                 // not an IPC command (see `NOT_A_COMMAND`), but called here as a plain
@@ -2424,7 +2604,7 @@ mod tests {
     /// no `table()` entry. Each is exempt for the stated reason: no secret type appears in
     /// its signature (`choose_data_folder` returns `DataFolderInfo`, `restart_app` nothing; it
     /// takes the `Window`, which needs the running app just the same).
-    const APP_HANDLE_EXEMPT: [(&str, &str); 9] = [
+    const APP_HANDLE_EXEMPT: [(&str, &str); 12] = [
         (
             "choose_data_folder",
             "takes an AppHandle; returns only DataFolderInfo",
@@ -2444,6 +2624,10 @@ mod tests {
             "native dialog needs an AppHandle; returns only ExportInfo",
         ),
         (
+            "export_mremoteng",
+            "native dialog needs an AppHandle; returns only the file name and report",
+        ),
+        (
             "update_check",
             "takes an AppHandle; returns only UpdateStatus",
         ),
@@ -2455,19 +2639,33 @@ mod tests {
             "update_open_release_page",
             "takes an AppHandle; returns nothing",
         ),
+        (
+            "sftp_download",
+            "native dialog needs an AppHandle; returns only the job id",
+        ),
+        (
+            "sftp_upload",
+            "native dialog needs an AppHandle; returns only the job id",
+        ),
     ];
 
     /// Plain functions that `table()` calls but that are deliberately not IPC commands:
     /// `apply_data_folder` takes a path, so exposing it would let the webview point the data
     /// folder anywhere. Only the native picker (`choose_data_folder`) may reach it.
     ///
-    /// `import_begin`, `export_connections_to` and `export_backup_to` take a path as well: the
-    /// webview must never choose the file to read or write, only the native dialogs do.
-    const NOT_A_COMMAND: [&str; 4] = [
+    /// `import_begin`, `export_connections_to`, `export_backup_to` and `export_mremoteng_to`
+    /// take a path as well: the webview must never choose the file to read or write, only the
+    /// native dialogs do.
+    /// So do `sftp_download_to` and `sftp_upload_paths` (the target and the sources of a
+    /// transfer).
+    const NOT_A_COMMAND: [&str; 7] = [
         "apply_data_folder",
         "import_begin",
         "export_connections_to",
         "export_backup_to",
+        "export_mremoteng_to",
+        "sftp_download_to",
+        "sftp_upload_paths",
     ];
 
     #[test]
@@ -2486,6 +2684,7 @@ mod tests {
             include_str!("open_tabs.rs"),
             include_str!("clipboard.rs"),
             include_str!("updater.rs"),
+            include_str!("sftp_commands.rs"),
         ];
         // Only lines that start with the attribute count (not doc comments or strings), so
         // `#[tauri::command(async)]` and similar forms are counted too.

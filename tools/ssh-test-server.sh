@@ -123,7 +123,8 @@ start() {
 
 stop_quiet() {
   kill_agent
-  docker rm -f "$NAME" >/dev/null 2>&1 || true
+  # -v also removes the anonymous volume the image declares for /config.
+  docker rm -f -v "$NAME" >/dev/null 2>&1 || true
   rm -rf "$STATE_DIR"
 }
 

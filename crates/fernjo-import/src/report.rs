@@ -70,9 +70,16 @@ pub struct Report {
 }
 
 /// Cuts `lines` to `MAX_LINES` and appends the `and N more` line.
-pub(crate) fn cap(mut lines: Vec<ReportLine>) -> Vec<ReportLine> {
-    if lines.len() > MAX_LINES {
-        let more = lines.len() - MAX_LINES;
+pub(crate) fn cap(lines: Vec<ReportLine>) -> Vec<ReportLine> {
+    let total = lines.len();
+    cap_counted(lines, total)
+}
+
+/// [`cap`] for a list of which only the start was kept: `lines` holds at least the first
+/// `MAX_LINES` of `total` lines, or all of them.
+pub(crate) fn cap_counted(mut lines: Vec<ReportLine>, total: usize) -> Vec<ReportLine> {
+    if total > MAX_LINES {
+        let more = total - MAX_LINES;
         lines.truncate(MAX_LINES);
         lines.push(ReportLine::new("", format!("and {more} more")));
     }

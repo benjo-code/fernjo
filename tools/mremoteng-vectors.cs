@@ -9,16 +9,37 @@
 // produce; the passwords are synthetic and in clear). CI never runs this; the generated files are committed.
 //
 // Format: base64( salt[16] || nonce[16] || ciphertext || tag[16] ), AES-256-GCM with a 16-byte nonce and
-// the salt as associated data; key = PBKDF2-HMAC-SHA1 over the UTF-8 password bytes, 32-byte output.
+// the salt as associated data; key = PBKDF2-HMAC-SHA1, 32-byte output, over the password with one byte per
+// character (BouncyCastle's Pkcs5PasswordToBytes, which refuses a character above U+00FF, as mRemoteNG does).
+// The encrypted text is UTF-8.
+//
+// Check mode, the other direction: a file fernjo exported is parsed and decrypted without any fernjo code.
+//   cargo run -p fernjo-import --example mremoteng_export_sample -- <dir>
+//   dotnet run tools/mremoteng-vectors.cs -- check <dir>/sample.xml <dir>/sample.expected.json
+// The expected file is { "password", "iterations", "nodes": [ { "path", "password" | null } ] }, nodes in
+// document order. Prints "OK: N nodes, M passwords" (exit 0) or one "FAIL:" line per mismatch (exit 1);
+// exit 2 for a wrong command line. No password is ever printed.
 
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Xml;
 using System.Xml.Linq;
+using Org.BouncyCastle.Crypto;
 using Org.BouncyCastle.Crypto.Engines;
 using Org.BouncyCastle.Crypto.Generators;
 using Org.BouncyCastle.Crypto.Modes;
 using Org.BouncyCastle.Crypto.Parameters;
+
+if (args.Length > 0 && args[0] == "check")
+{
+    if (args.Length != 3)
+    {
+        Console.Error.WriteLine("usage: check <export.xml> <expected.json>");
+        return 2;
+    }
+    return Check(args[1], args[2]);
+}
 
 var outDir = args.Length > 0 ? args[0] : "crates/fernjo-import/tests/fixtures";
 Directory.CreateDirectory(outDir);
@@ -27,7 +48,7 @@ var cases = new (string Password, int Iterations, string Plaintext)[]
 {
     ("mR3m", 1000, "Passw0rd!"),
     ("custom key 1", 5000, "s3cret-for-host"),
-    ("pässwörd-密码-🔑", 1000, "Grüße, 世界 – 🔐"),
+    ("pässwörd-§°ÿ", 1000, "Grüße, 世界 – 🔐"),
     ("mR3m", 1000, string.Concat(Enumerable.Range(0, 2000).Select(i => (char)('a' + i % 26)))),
 };
 
@@ -166,12 +187,10 @@ static string Encrypt(string plaintext, string password, int iterations)
     var salt = RandomNumberGenerator.GetBytes(16);
     var nonce = RandomNumberGenerator.GetBytes(16);
 
-    var gen = new Pkcs5S2ParametersGenerator();
-    gen.Init(Encoding.UTF8.GetBytes(password), salt, iterations);
-    var key = ((KeyParameter)gen.GenerateDerivedMacParameters(256)).GetKey();
+    var key = DeriveKey(password, salt, iterations);
 
     var cipher = new GcmBlockCipher(new AesEngine());
-    cipher.Init(true, new AeadParameters(new KeyParameter(key), 128, nonce, salt));
+    cipher.Init(true,new AeadParameters(new KeyParameter(key), 128, nonce, salt));
     var input = Encoding.UTF8.GetBytes(plaintext);
     var output = new byte[cipher.GetOutputSize(input.Length)];
     var len = cipher.ProcessBytes(input, 0, input.Length, output, 0);
@@ -180,5 +199,155 @@ static string Encrypt(string plaintext, string password, int iterations)
     return Convert.ToBase64String(salt.Concat(nonce).Concat(output).ToArray());
 }
 
-record N(string Kind, string Name, string Descr, string Host, string Protocol, int Port, string User, string Domain,
+// ---- check mode -------------------------------------------------------------------------------------------
+static int Check(string xmlPath, string expectedPath)
+{
+    var failures = new List<string>();
+    var nodeCount = 0;
+    var passwordCount = 0;
+    try
+    {
+        using var json = JsonDocument.Parse(File.ReadAllBytes(expectedPath));
+        var key = json.RootElement.GetProperty("password").GetString()!;
+        var iterations = json.RootElement.GetProperty("iterations").GetInt32();
+        var expected = json.RootElement.GetProperty("nodes").EnumerateArray()
+            .Select(n => (Path: n.GetProperty("path").GetString()!, Password: n.GetProperty("password").GetString()))
+            .ToList();
+
+        // strict: no DTD, only characters XML allows
+        var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, CheckCharacters = true };
+        XDocument document;
+        using (var reader = XmlReader.Create(xmlPath, settings))
+            document = XDocument.Load(reader);
+
+        var root = document.Root!;
+        if (root.Name != XName.Get("Connections", "http://mremoteng.org"))
+            failures.Add("root: not mrng:Connections in the namespace http://mremoteng.org");
+        if (!string.Equals(document.Declaration?.Encoding, "utf-8", StringComparison.OrdinalIgnoreCase))
+            failures.Add("root: the XML declaration does not say UTF-8");
+        foreach (var (name, value) in new (string, string?)[]
+        {
+            ("Name", "Connections"), ("Export", "false"), ("EncryptionEngine", "AES"), ("BlockCipherMode", "GCM"),
+            ("KdfIterations", iterations.ToString()), ("FullFileEncryption", "false"), ("Protected", null),
+            ("ConfVersion", "2.6"),
+        })
+        {
+            var actual = (string?)root.Attribute(name);
+            if (actual is null) failures.Add($"root: missing attribute {name}");
+            else if (value is not null && actual != value) failures.Add($"root: attribute {name} is not \"{value}\"");
+        }
+
+        // mRemoteNG saves one word under its default key and another under a password of the user's own
+        var expectedMarker = key == "mR3m" ? "ThisIsNotProtected" : "ThisIsProtected";
+        if ((string?)root.Attribute("Protected") is { } marker
+            && Decrypt(marker, key, iterations) != expectedMarker)
+            failures.Add($"root: Protected does not decrypt to {expectedMarker} with the master password");
+
+        var index = 0;
+        Walk(root, "", "root");
+        if (index < expected.Count)
+            foreach (var missing in expected.Skip(index))
+                failures.Add($"{missing.Path}: expected node is not in the file");
+
+        // above is built from the file's names and is only compared; parentLabel is what messages show
+        void Walk(XElement parent, string above, string parentLabel)
+        {
+            if (parent.Nodes().Any(n => n is XText t && !string.IsNullOrWhiteSpace(t.Value)))
+                failures.Add($"{parentLabel}: has text content");
+            foreach (var element in parent.Elements())
+            {
+                var position = index++;
+                nodeCount++;
+                // the expected path names the node in messages: a wrong file could hold anything in Name
+                var label = position < expected.Count ? expected[position].Path : $"node {position + 1} (not expected)";
+                var name = (string?)element.Attribute("Name");
+                var path = above.Length == 0 ? name ?? "" : $"{above} / {name}";
+
+                if (element.Name != "Node") failures.Add($"{label}: element is not Node");
+                foreach (var required in new[]
+                {
+                    "Name", "Type", "Descr", "Id", "Username", "Domain", "Password", "Hostname", "Protocol", "Port",
+                    "Resolution", "Colors",
+                })
+                    if (element.Attribute(required) is null) failures.Add($"{label}: missing attribute {required}");
+
+                var type = (string?)element.Attribute("Type");
+                if (type is not (null or "Container" or "Connection"))
+                    failures.Add($"{label}: Type is neither Container nor Connection");
+                if (type == "Container" && element.Attribute("Expanded") is null)
+                    failures.Add($"{label}: missing attribute Expanded");
+                if (type != "Container" && element.HasElements)
+                    failures.Add($"{label}: a node that is not a Container has children");
+
+                if (position >= expected.Count) failures.Add($"{label}: the file has more nodes than expected");
+                else
+                {
+                    var want = expected[position];
+                    if (path != want.Path) failures.Add($"{label}: the node at this position has another path");
+                    if ((string?)element.Attribute("Password") is { } stored)
+                    {
+                        if (want.Password is null)
+                        {
+                            if (stored.Length != 0) failures.Add($"{label}: has a password, none expected");
+                        }
+                        else if (stored.Length == 0) failures.Add($"{label}: has no password, one expected");
+                        else
+                        {
+                            var plain = Decrypt(stored, key, iterations);
+                            if (plain is null) failures.Add($"{label}: Password does not decrypt");
+                            else if (plain != want.Password) failures.Add($"{label}: Password differs");
+                            else passwordCount++;
+                        }
+                    }
+                }
+                Walk(element, path, label);
+            }
+        }
+    }
+    // only the kind and place of an error: a parser message can quote the input
+    catch (XmlException e)
+    {
+        failures.Add($"the export is not well-formed XML (line {e.LineNumber}, position {e.LinePosition})");
+    }
+    catch (Exception e)
+    {
+        failures.Add($"the check could not run ({e.GetType().Name})");
+    }
+
+    foreach (var failure in failures) Console.WriteLine($"FAIL: {failure}");
+    if (failures.Count > 0) return 1;
+    Console.WriteLine($"OK: {nodeCount} nodes, {passwordCount} passwords");
+    return 0;
+}
+
+// null when the value is not base64, too short, not authentic under this key or not UTF-8
+static string? Decrypt(string secret, string password, int iterations)
+{
+    try
+    {
+        var data = Convert.FromBase64String(secret);
+        if (data.Length < 48) return null;
+        var salt = data[..16];
+        var nonce = data[16..32];
+        var cipher = new GcmBlockCipher(new AesEngine());
+        cipher.Init(false, new AeadParameters(new KeyParameter(DeriveKey(password, salt, iterations)), 128, nonce, salt));
+        var output = new byte[cipher.GetOutputSize(data.Length - 32)];
+        var len = cipher.ProcessBytes(data, 32, data.Length - 32, output, 0);
+        len += cipher.DoFinal(output, len);
+        return new UTF8Encoding(false, true).GetString(output, 0, len);
+    }
+    catch (Exception e) when (e is FormatException or InvalidCipherTextException or DecoderFallbackException)
+    {
+        return null;
+    }
+}
+
+static byte[] DeriveKey(string password, byte[] salt, int iterations)
+{
+    var gen = new Pkcs5S2ParametersGenerator();
+    gen.Init(PbeParametersGenerator.Pkcs5PasswordToBytes(password.ToCharArray()), salt, iterations);
+    return ((KeyParameter)gen.GenerateDerivedMacParameters(256)).GetKey();
+}
+
+record N(string Kind,string Name, string Descr, string Host, string Protocol, int Port, string User, string Domain,
     string Password, bool IUser, bool IPass, bool IDomain, bool IPort, string Putty, List<N> Children);

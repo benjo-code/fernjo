@@ -9,6 +9,7 @@ import {
   conn,
   credential,
   deferred,
+  folder,
   mockApi,
   preview,
   report,
@@ -58,6 +59,8 @@ async function setup(
 
 const button = (label: string) =>
   [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === label)!;
+/** The page text as a browser shows it: runs of white space collapsed. */
+const shownText = () => document.body.textContent!.replace(/\s+/g, " ");
 const alert = () => document.querySelector("[role=alert]");
 const input = (id: string) => document.getElementById(id) as HTMLInputElement;
 const type = (el: HTMLInputElement, value: string) => {
@@ -68,6 +71,10 @@ const click = async (label: string) => {
   button(label).click();
   await settle();
 };
+const tab = () =>
+  document.activeElement!.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }),
+  );
 const escape = () =>
   document.activeElement!.dispatchEvent(
     new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
@@ -96,8 +103,8 @@ const applied = (): ApplyResult => ({
 });
 
 describe("ImportDialog", () => {
-  // the plan said "six actions"; the three groups hold five (2 + 2 + 1), plus Close
-  test("dialog_lists_the_five_actions_and_close", async () => {
+  // the three groups hold six actions (2 + 3 + 1), plus Close
+  test("dialog_lists_the_six_actions_and_close", async () => {
     await setup();
     const dialog = document.querySelector("[role=dialog]")!;
     expect(dialog.getAttribute("aria-modal")).toBe("true");
@@ -107,6 +114,7 @@ describe("ImportDialog", () => {
       "mRemoteNG file…",
       "fernjo connections file…",
       "Connections (JSON)",
+      "Export for mRemoteNG…",
       "Full backup…",
       "Backup file…",
       "Close",
@@ -529,6 +537,287 @@ describe("ImportDialog", () => {
     expect(input("backup-password").value).toBe("");
   });
 
+  const written = () => ({ fileName: "m.xml", report: report() });
+  const scope = () => document.querySelector("select") as HTMLSelectElement;
+  const withPasswords = () => document.querySelector('input[type="checkbox"]') as HTMLInputElement;
+  const save = () => button("Save file…");
+  const MASTER = "master pass 1";
+  async function typeMaster(password: string, repeat = password) {
+    type(input("mremoteng-password"), password);
+    type(input("mremoteng-repeat"), repeat);
+    await settle();
+  }
+  async function togglePasswords() {
+    withPasswords().click();
+    await settle();
+  }
+
+  test("mremoteng_export_of_everything_sends_no_password", async () => {
+    const { calls } = await setup({ exportMremoteng: async () => written() });
+    expect(scope()).toBeNull();
+    await click("Export for mRemoteNG…");
+    expect(button("Export for mRemoteNG…").getAttribute("aria-expanded")).toBe("true");
+    expect(scope().selectedOptions[0].textContent).toBe("All connections");
+    expect(scope().value).toBe("");
+    expect(withPasswords().checked).toBe(false);
+    expect(input("mremoteng-password")).toBeNull();
+    expect(shownText()).toContain(
+      "Names, descriptions, hosts, user names and domains are readable in the file.",
+    );
+    expect(shownText()).not.toContain("only as safe as");
+    expect(save().getAttribute("aria-disabled")).toBe("false");
+    await click("Save file…");
+    expect(calls.exportMremoteng).toEqual([[null, null]]);
+    expect(document.body.textContent).toContain("Saved m.xml");
+    expect(scope()).toBeNull();
+    expect(button("Export for mRemoteNG…").getAttribute("aria-expanded")).toBe("false");
+  });
+
+  test("the_chosen_folder_is_sent_by_id", async () => {
+    const { calls } = await setup({ exportMremoteng: async () => written() }, [
+      folder("Site", [], { id: "a" }),
+      folder("Site", [], { id: "b" }),
+    ]);
+    await click("Export for mRemoteNG…");
+    expect([...scope().options].map((o) => o.value)).toEqual(["", "a", "b"]);
+    expect([...scope().options].map((o) => o.textContent)).toEqual([
+      "All connections",
+      "Site",
+      "Site",
+    ]);
+    scope().value = "b";
+    scope().dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    await click("Save file…");
+    expect(calls.exportMremoteng).toEqual([["b", null]]);
+  });
+
+  test("passwords_need_12_matching_characters", async () => {
+    const { calls } = await setup({ exportMremoteng: async () => written() });
+    await click("Export for mRemoteNG…");
+    await togglePasswords();
+    expect(input("mremoteng-password").getAttribute("autocomplete")).toBe("new-password");
+    expect(input("mremoteng-repeat").getAttribute("autocomplete")).toBe("new-password");
+    expect(shownText()).toContain(
+      "At least 12 characters. A file with passwords is only as safe as its master password.",
+    );
+    expect(shownText()).toContain(
+      "Names, descriptions, hosts, user names and domains are readable in the file.",
+    );
+    const refused = async () => {
+      expect(save().getAttribute("aria-disabled")).toBe("true");
+      await click("Save file…");
+      expect(calls.exportMremoteng).toHaveLength(0);
+    };
+    await refused();
+    await typeMaster("elevenchars");
+    await refused();
+    // 11 code points, 22 UTF-16 units
+    await typeMaster("🔑".repeat(11));
+    await refused();
+    await typeMaster("twelve chars", "twelve charz");
+    await refused();
+    await typeMaster("🔑".repeat(12));
+    expect(save().getAttribute("aria-disabled")).toBe("false");
+    await click("Save file…");
+    expect(calls.exportMremoteng).toEqual([[null, "🔑".repeat(12)]]);
+  });
+
+  test("mremoteng_passwords_are_cleared_after_the_call_and_on_close", async () => {
+    const pending = deferred<null>();
+    const { calls, onclose } = await setup({ exportMremoteng: () => pending.promise });
+    await click("Export for mRemoteNG…");
+    await togglePasswords();
+    await typeMaster(MASTER);
+    await click("Save file…");
+    expect(calls.exportMremoteng).toEqual([[null, MASTER]]);
+    // emptied while the call is still running
+    expect(input("mremoteng-password").value).toBe("");
+    expect(input("mremoteng-repeat").value).toBe("");
+    expect(save().getAttribute("aria-disabled")).toBe("true");
+    pending.resolve(null);
+    await settle();
+    // a cancelled save dialog keeps the form
+    expect(input("mremoteng-password")).not.toBeNull();
+
+    // unticking the box forgets them
+    await typeMaster(MASTER);
+    await togglePasswords();
+    await togglePasswords();
+    expect(input("mremoteng-password").value).toBe("");
+    expect(input("mremoteng-repeat").value).toBe("");
+
+    // so does closing the form
+    await typeMaster(MASTER);
+    await click("Export for mRemoteNG…");
+    await click("Export for mRemoteNG…");
+    await togglePasswords();
+    expect(input("mremoteng-password").value).toBe("");
+    expect(input("mremoteng-repeat").value).toBe("");
+
+    await typeMaster(MASTER);
+    const fields = [input("mremoteng-password"), input("mremoteng-repeat")];
+    await click("Close");
+    expect(onclose).toHaveBeenCalledTimes(1);
+    expect(fields.map((f) => f.value)).toEqual(["", ""]);
+  });
+
+  test("include_passwords_starts_unticked_each_time_the_form_opens", async () => {
+    await setup({ exportMremoteng: async () => written() });
+    const reopened = () => {
+      expect(withPasswords().checked).toBe(false);
+      expect(input("mremoteng-password")).toBeNull();
+    };
+    // closed by its own button
+    await click("Export for mRemoteNG…");
+    await togglePasswords();
+    await click("Export for mRemoteNG…");
+    await click("Export for mRemoteNG…");
+    reopened();
+    // closed by the other form
+    await togglePasswords();
+    await click("Full backup…");
+    await click("Export for mRemoteNG…");
+    reopened();
+    // closed by a saved file
+    await togglePasswords();
+    await typeMaster(MASTER);
+    await click("Save file…");
+    await click("Export for mRemoteNG…");
+    reopened();
+  });
+
+  test("tab_reaches_an_open_report_list", async () => {
+    const skipped = [{ path: "Site / old", text: "Not exported." }];
+    await setup({
+      exportMremoteng: async () => ({ fileName: "m.xml", report: report({ skipped }) }),
+    });
+    await click("Export for mRemoteNG…");
+    await click("Save file…");
+    const toggle = [...document.querySelectorAll("button")].find((b) =>
+      b.textContent!.includes("Skipped (1)"),
+    )!;
+    toggle.click();
+    await settle();
+    toggle.focus();
+    tab();
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Skipped lines");
+    // and goes on from there
+    tab();
+    expect(document.activeElement?.textContent?.trim()).toBe("mRemoteNG file…");
+  });
+
+  // the form closes after the result is shown and takes the focused submit button with it
+  test("focus_stays_in_the_dialog_when_a_saved_export_closes_its_form", async () => {
+    const { onclose } = await setup();
+    const inDialog = () =>
+      document.querySelector("[role=dialog]")!.contains(document.activeElement);
+    const clickFocused = async (label: string) => {
+      button(label).focus();
+      await click(label);
+      await settle();
+    };
+    await click("Export for mRemoteNG…");
+    await clickFocused("Save file…");
+    expect(button("Save file…")).toBeUndefined();
+    expect(inDialog()).toBe(true);
+    await click("Full backup…");
+    type(input("backup-password"), "long enough 1");
+    type(input("backup-repeat"), "long enough 1");
+    await settle();
+    await clickFocused("Save backup…");
+    expect(button("Save backup…")).toBeUndefined();
+    expect(inDialog()).toBe(true);
+    escape();
+    expect(onclose).toHaveBeenCalledTimes(1);
+  });
+
+  // two open forms would show two yellow keys (DESIGN.md, the One Key Rule)
+  test("only_one_export_form_is_open_and_the_other_forgets_its_passwords", async () => {
+    await setup();
+    await click("Export for mRemoteNG…");
+    await togglePasswords();
+    await typeMaster(MASTER);
+    await click("Full backup…");
+    expect(input("mremoteng-password")).toBeNull();
+    type(input("backup-password"), "long enough 1");
+    await click("Export for mRemoteNG…");
+    expect(input("backup-password")).toBeNull();
+    await togglePasswords();
+    expect(input("mremoteng-password").value).toBe("");
+    await click("Full backup…");
+    expect(input("backup-password").value).toBe("");
+    expect(document.querySelectorAll(".primary")).toHaveLength(1);
+  });
+
+  test("a_short_master_password_error_from_rust_shows_under_the_field", async () => {
+    await setup({
+      exportMremoteng: async () => {
+        throw apiError("master_password_too_short", "Use at least 12 characters.");
+      },
+    });
+    await click("Export for mRemoteNG…");
+    await togglePasswords();
+    await typeMaster(MASTER);
+    await click("Save file…");
+    expect(document.querySelectorAll("[role=alert]")).toHaveLength(1);
+    expect(alert()?.id).toBe("mremoteng-password-error");
+    expect(alert()?.textContent).toContain("Use at least 12 characters.");
+    expect(input("mremoteng-password").value).toBe("");
+  });
+
+  test("an_unusable_master_password_character_error_shows_under_the_field", async () => {
+    await setup({
+      exportMremoteng: async () => {
+        throw apiError("master_password_unsupported_character", "mRemoteNG cannot use that.");
+      },
+    });
+    await click("Export for mRemoteNG…");
+    await togglePasswords();
+    await typeMaster(MASTER);
+    await click("Save file…");
+    expect(document.querySelectorAll("[role=alert]")).toHaveLength(1);
+    expect(alert()?.id).toBe("mremoteng-password-error");
+    expect(alert()?.textContent).toContain("mRemoteNG cannot use that.");
+    expect(button("Start over")).toBeUndefined();
+  });
+
+  test("another_mremoteng_export_error_shows_like_the_other_export_errors", async () => {
+    await setup({
+      exportMremoteng: async () => {
+        throw apiError("vault_needed", "The vault is locked: unlock it first");
+      },
+    });
+    await click("Export for mRemoteNG…");
+    await click("Save file…");
+    expect(alert()?.textContent).toBe("The vault is locked: unlock it first");
+    expect(scope()).not.toBeNull();
+    expect(button("Start over")).toBeUndefined();
+  });
+
+  test("tab_reaches_the_scope_select", async () => {
+    await setup();
+    await click("Export for mRemoteNG…");
+    button("Export for mRemoteNG…").focus();
+    const seen: (Element | null)[] = [];
+    for (let i = 0; i < 2; i++) {
+      tab();
+      seen.push(document.activeElement);
+    }
+    expect(seen).toContain(scope());
+  });
+
+  test("the_export_report_counts_passwords", async () => {
+    await setup({
+      exportMremoteng: async () => ({ fileName: "m.xml", report: withCounts(2) }),
+    });
+    await click("Export for mRemoteNG…");
+    await click("Save file…");
+    const counts = document.querySelector(".counts")!.textContent;
+    expect(counts).toBe("2 folders, 4 connections (3 SSH, 1 RDP), 2 passwords");
+    expect(button("▸ Partly mapped (1)")).toBeTruthy();
+  });
+
   test("vault_unlock_rolled_back_points_to_the_vault_note", async () => {
     let attempts = 0;
     const { calls } = await setup({
@@ -726,10 +1015,6 @@ describe("ImportDialog", () => {
     await settle();
   };
   const dialogEl = () => document.querySelector<HTMLElement>("[role=dialog]")!;
-  const tab = () =>
-    document.activeElement!.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }),
-    );
 
   test("focus_stays_in_the_dialog_when_a_clicked_button_is_removed", async () => {
     const d = deferred<ApplyResult>();

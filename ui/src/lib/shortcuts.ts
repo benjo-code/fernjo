@@ -7,7 +7,8 @@ export type AppAction =
   | "terminalSearch"
   | "copy"
   | "paste"
-  | "fullscreen";
+  | "fullscreen"
+  | "toggleFiles";
 
 /** Where the keyboard focus is: a terminal, a remote desktop, or anything else. */
 export type FocusKind = "none" | "terminal" | "remote";
@@ -36,6 +37,7 @@ const CHORDS: Record<string, AppAction> = {
   f: "terminalSearch",
   c: "copy",
   v: "paste",
+  e: "toggleFiles",
 };
 
 /** Ctrl+Shift+F11 on every platform. */
@@ -65,6 +67,20 @@ export function routeKey(e: Key, mac: boolean, focus: FocusKind): AppAction | nu
   return action;
 }
 
+/** The key a keyboard may carry for the web browser's Refresh. */
+export const REFRESH_KEY = "BrowserRefresh";
+
+/**
+ * Whether the key press makes the web view load the page again, which would end every session: F5
+ * and the Refresh key with any modifier, and Ctrl+R or Ctrl+Shift+R (on macOS also with Cmd).
+ * Ctrl+Alt is AltGr, which types a character.
+ */
+export function isReloadKey(e: Key, mac: boolean): boolean {
+  if (e.key === "F5" || e.key === REFRESH_KEY) return true;
+  if (e.altKey || chordLetter(e) !== "r") return false;
+  return e.ctrlKey || (mac && e.metaKey);
+}
+
 /**
  * One line of the shortcut list the UI shows (Settings, the filter tooltip). An entry with an
  * `action` is a key chord that `routeKey` maps; the others are tree gestures that the tree handles
@@ -90,6 +106,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { label: "Search in the terminal", action: "terminalSearch", key: "F" },
   { label: "Copy in the terminal", action: "copy", key: "C" },
   { label: "Paste in the terminal", action: "paste", key: "V" },
+  { label: "Show or hide files", action: "toggleFiles", key: "E" },
   { label: "Remote desktop full screen", action: "fullscreen", key: FULLSCREEN_KEY, shift: true },
   { label: "Open a connection", text: () => "Double-click or Enter" },
   { label: "Select several", text: (mac) => `${mac ? "Cmd" : "Ctrl"}+click` },

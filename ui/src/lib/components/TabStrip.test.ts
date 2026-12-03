@@ -1,7 +1,8 @@
 import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { FilesStore } from "../files.svelte";
 import { SessionStore, type Tab } from "../sessions.svelte";
-import { mockApi } from "../testing";
+import { mockApi, transferJob } from "../testing";
 import type { SessionState } from "../types";
 import TabStrip from "./TabStrip.svelte";
 
@@ -221,6 +222,124 @@ describe("TabStrip", () => {
     expect(sessions.tabs).toHaveLength(0);
   });
 
+  test("closing a tab with transfers says they stop", () => {
+    const mock = mockApi();
+    const sessions = new SessionStore(
+      mock.api,
+      (id) => `Name ${id}`,
+      () => true,
+    );
+    const files = new FilesStore(mock.api, () => "sid");
+    sessions.open("a");
+    sessions.tabs[0]!.state = "connected";
+    const id = sessions.tabs[0]!.id;
+    files.job(id, transferJob(1, { state: "done" }));
+    mounted = mount(TabStrip, { target: document.body, props: { sessions, files } });
+    flushSync();
+    const detail = () => dialog()!.querySelector(".detail")?.textContent;
+    tabs()[0]!.querySelector<HTMLButtonElement>("button.close")!.click();
+    flushSync();
+    expect(detail()).toBe("The session ends.");
+    for (const state of ["waiting", "running"] as const) {
+      files.job(id, transferJob(2, { state }));
+      flushSync();
+      expect(detail()).toBe("The session ends. Transfers that are not finished are stopped.");
+    }
+    // the dialog is still open when the last one ends
+    files.job(id, transferJob(2, { state: "done" }));
+    flushSync();
+    expect(detail()).toBe("The session ends.");
+  });
+
+  describe("transfer mark", () => {
+    const WAITING = "A transfer is waiting for your answer";
+    const RUNNING = "Transfers running";
+    const question = { id: 1, name: "index.html", linkTarget: false };
+
+    function withFiles(filesOpen = false) {
+      const mock = mockApi();
+      const sessions = new SessionStore(
+        mock.api,
+        (id) => `Name ${id}`,
+        () => true,
+      );
+      const files = new FilesStore(mock.api, () => "sid");
+      sessions.open("a");
+      sessions.open("b");
+      for (const tab of sessions.tabs) tab.state = "connected";
+      const [back, front] = sessions.tabs.map((t) => t.id) as [string, string];
+      if (filesOpen) files.toggle(front);
+      mounted = mount(TabStrip, {
+        target: document.body,
+        props: { sessions, files, filesEnabled: true, filesOpen },
+      });
+      flushSync();
+      const job = (tab: string, partial: Parameters<typeof transferJob>[1]) => {
+        files.job(tab, transferJob(1, partial));
+        flushSync();
+      };
+      return { sessions, files, back, front, job };
+    }
+
+    const markOf = (id: string) =>
+      tabs()
+        .find((el) => el.dataset.tabId === id)!
+        .querySelector<HTMLElement>("[data-transfers]");
+    const filesButton = () =>
+      [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+        (b) => b.textContent?.trim() === "Files",
+      )!;
+    const buttonMark = () => filesButton().querySelector<HTMLElement>("[data-transfers]");
+
+    test("a_question_on_a_background_tab_marks_it_and_the_answer_clears_it", () => {
+      const s = withFiles();
+      expect(markOf(s.back)).toBeNull();
+      const focused = document.activeElement;
+      s.job(s.back, { state: "running", question });
+      const mark = markOf(s.back)!;
+      expect(mark.getAttribute("title")).toBe(WAITING);
+      // part of the tab's accessible name
+      expect(mark.getAttribute("role")).toBe("img");
+      expect(mark.getAttribute("aria-label")).toBe(WAITING);
+      expect(mark.closest('[role="tab"]')).not.toBeNull();
+      expect(mark.dataset.transfers).toBe("question");
+      expect(markOf(s.front)).toBeNull();
+      // the Files button speaks for the tab in front only
+      expect(buttonMark()).toBeNull();
+      expect(document.activeElement).toBe(focused);
+
+      s.job(s.back, { state: "running" });
+      expect(markOf(s.back)!.getAttribute("aria-label")).toBe(RUNNING);
+      expect(markOf(s.back)!.dataset.transfers).toBe("busy");
+      s.job(s.back, { state: "done" });
+      expect(markOf(s.back)).toBeNull();
+    });
+
+    test("the_files_button_is_marked_while_the_panel_of_the_tab_in_front_is_closed", () => {
+      const s = withFiles();
+      s.job(s.front, { state: "waiting" });
+      expect(buttonMark()!.getAttribute("aria-label")).toBe(RUNNING);
+      expect(buttonMark()!.getAttribute("title")).toBe(RUNNING);
+      s.job(s.front, { state: "running", question });
+      expect(buttonMark()!.getAttribute("aria-label")).toBe(WAITING);
+      s.sessions.activate(s.back);
+      flushSync();
+      expect(buttonMark()).toBeNull();
+      expect(markOf(s.front)!.getAttribute("aria-label")).toBe(WAITING);
+      s.sessions.activate(s.front);
+      flushSync();
+      s.job(s.front, { state: "done" });
+      expect(buttonMark()).toBeNull();
+    });
+
+    test("an_open_panel_leaves_the_files_button_unmarked", () => {
+      const s = withFiles(true);
+      s.job(s.front, { state: "running", question });
+      expect(buttonMark()).toBeNull();
+      expect(markOf(s.front)).not.toBeNull();
+    });
+  });
+
   test("closing_a_dropped_tab_does_not_ask", () => {
     const { sessions } = setup(["disconnected", "connecting", "needsVault"]);
     for (let n = 3; n > 0; n--) {
@@ -363,4 +482,45 @@ describe("TabStrip", () => {
       expect(marker(rdp)).toBeNull();
     });
   });
+});
+
+test("Files is enabled only for a connected SSH tab and shows whether the panel is open", () => {
+  const mock = mockApi();
+  const sessions = new SessionStore(
+    mock.api,
+    (id) => id,
+    () => true,
+  );
+  sessions.open("a");
+  const onfiles = vi.fn();
+  /** Mounts the strip again with these props. */
+  const show = (filesEnabled: boolean, filesOpen: boolean) => {
+    if (mounted) unmount(mounted);
+    document.body.innerHTML = "";
+    mounted = mount(TabStrip, {
+      target: document.body,
+      props: { sessions, filesEnabled, filesOpen, onfiles },
+    });
+    flushSync();
+  };
+  const files = () =>
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.trim() === "Files",
+    )!;
+  show(false, false);
+  expect(files().disabled).toBe(true);
+  expect(files().getAttribute("aria-pressed")).toBe("false");
+  expect(files().title).toMatch(/^Show or hide files \((Ctrl\+Shift\+E|Cmd\+E)\)$/);
+  files().click();
+  expect(onfiles).not.toHaveBeenCalled();
+
+  show(true, false);
+  expect(files().disabled).toBe(false);
+  files().click();
+  expect(onfiles).toHaveBeenCalledTimes(1);
+
+  show(true, true);
+  expect(files().getAttribute("aria-pressed")).toBe("true");
+  // it is no tab: the tab list does not hold it
+  expect(document.querySelector('[role="tablist"]')!.contains(files())).toBe(false);
 });

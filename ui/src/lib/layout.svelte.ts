@@ -9,6 +9,11 @@ export const SIDEBAR_MAX = 560;
 export const PANEL_MIN = 26;
 /** Upper bound for a stored panel height before the window clamps it further. */
 const PANEL_STORE_MAX = 4000;
+/** The file panel right of a terminal: its first width, its smallest, and what the terminal keeps. */
+export const FILES_DEFAULT = 420;
+export const FILES_MIN = 300;
+export const TERMINAL_MIN = 320;
+const FILES_STORE_MAX = 4000;
 
 /**
  * Tree rows kept visible while the panel is content-sized: the panel gives way first. 21 (not 23)
@@ -62,6 +67,15 @@ export function clampPanelHeight(value: number, available: number, treeMin: numb
   return Math.round(Math.min(max, Math.max(PANEL_MIN, value)));
 }
 
+/**
+ * The file panel's width in a session area this wide. The terminal comes first: in an area too
+ * narrow for both minimums the panel gets what is left over, down to nothing.
+ */
+export function clampFilesWidth(px: number, areaWidth: number): number {
+  const wanted = Number.isFinite(px) ? Math.max(FILES_MIN, px) : FILES_DEFAULT;
+  return Math.max(0, Math.round(Math.min(wanted, areaWidth - TERMINAL_MIN)));
+}
+
 const isSize = (v: unknown, min: number, max: number): v is number =>
   typeof v === "number" && Number.isFinite(v) && v >= min && v <= max;
 
@@ -69,6 +83,8 @@ export class LayoutStore {
   sidebarWidth = $state(SIDEBAR_DEFAULT);
   /** `null`: the panel is as tall as its content, as before this setting existed. */
   propertiesHeight = $state<number | null>(null);
+  /** The stored width of the file panel; `clampFilesWidth` fits it into the window. */
+  filesWidth = $state(FILES_DEFAULT);
   viewportWidth = $state(typeof window === "undefined" ? 1280 : window.innerWidth);
 
   constructor() {
@@ -82,6 +98,7 @@ export class LayoutStore {
       if (isSize(o.propertiesHeight, PANEL_MIN, PANEL_STORE_MAX)) {
         this.propertiesHeight = o.propertiesHeight;
       }
+      if (isSize(o.filesWidth, FILES_MIN, FILES_STORE_MAX)) this.filesWidth = o.filesWidth;
     } catch {
       // blocked or corrupt storage: the defaults stay
     }
@@ -105,6 +122,17 @@ export class LayoutStore {
     this.#save();
   }
 
+  setFilesWidth(px: number): void {
+    this.filesWidth = Number.isFinite(px)
+      ? Math.round(Math.min(FILES_STORE_MAX, Math.max(FILES_MIN, px)))
+      : FILES_DEFAULT;
+    this.#save();
+  }
+
+  resetFilesWidth(): void {
+    this.setFilesWidth(FILES_DEFAULT);
+  }
+
   resetSidebarWidth(): void {
     this.setSidebarWidth(SIDEBAR_DEFAULT);
   }
@@ -120,6 +148,7 @@ export class LayoutStore {
         JSON.stringify({
           sidebarWidth: this.sidebarWidth,
           propertiesHeight: this.propertiesHeight,
+          filesWidth: this.filesWidth,
         }),
       );
     } catch {

@@ -2,9 +2,9 @@
 
 A lightweight, cross-platform remote connection manager for **SSH and RDP** on Windows, macOS and Linux, built on Rust.
 
-All your connections live in one folder tree in the sidebar, sessions open as tabs in a single window, and passwords and keys are kept in an encrypted vault. Existing connections can be imported from mRemoteNG, including saved passwords.
+All your connections live in one folder tree in the sidebar, sessions open as tabs in a single window, and passwords and keys are kept in an encrypted vault. Existing connections can be imported from mRemoteNG, including saved passwords, and exported back to it.
 
-**Status:** in development – see [Docs/ROADMAP.md](Docs/ROADMAP.md). The latest release, v0.4.0, is published: SSH and RDP sessions, multi-device sync through your own hub, quick connect, the vault, import and backup, and updates from inside the app are implemented, and the installers for Windows, macOS and Linux are on the [releases page](https://github.com/benjo-code/fernjo/releases).
+**Status:** in development – see [Docs/ROADMAP.md](Docs/ROADMAP.md). The latest release, v0.5.0, is published: SSH and RDP sessions, a file panel (SFTP) next to SSH terminals, multi-device sync through your own hub, quick connect, the vault, import, export (also for mRemoteNG) and backup, and updates from inside the app are implemented, and the installers for Windows, macOS and Linux are on the [releases page](https://github.com/benjo-code/fernjo/releases).
 
 ## Features
 
@@ -12,9 +12,11 @@ Working now:
 
 - Connection tree with nested folders; folders pass settings such as username, credential or port down to their connections
 - SSH sessions in tabs with a full terminal (xterm.js), agent/key/password/keyboard-interactive login and host key verification
+- File panel next to an SSH terminal (SFTP): browse, upload (button or drag and drop), download, rename, delete and create folders. Details under "Files" below
 - RDP sessions in tabs (IronRDP): TLS and network level authentication (NLA, required: a server that does not offer it is refused before the password is asked for), certificate pinning, a canvas that follows the tab size (or a fixed resolution), keyboard and mouse, text clipboard both ways (on by default for saved connections, off for quick connect; a tab that shares it shows a small clipboard mark) and an in-app full screen. Tried by the owner from Windows, macOS and Linux against Windows 11 hosts with development builds (`pnpm tauri dev`), not against Windows Server, and not yet in an installed release build; the clipboard depends on what each web view allows. Not supported: drive, printer and audio redirection, gateways and Kerberos. Known limit: a host whose certificate the TLS library (rustls) cannot use fails with "the server certificate is not supported" before any prompt: an RSA key under 2048 or over 8192 bits, a certificate that is not version 3, one with an unknown extension marked critical, or one that is not valid DER. A key type other than RSA, ECDSA P-256/P-384 or Ed25519 cannot connect either; usually the server then finds no common signature scheme and the error is the general "the secure connection to the server failed". Self-signed certificates, certificates signed with SHA-1 and certificates for another name or past their expiry date are fine (fernjo pins the certificate instead).
 - Encrypted credential vault (Argon2id + XChaCha20-Poly1305), optional unlock via the OS keychain
 - Import from mRemoteNG (`confCons.xml` 2.6, including saved passwords), export of the connections as JSON and an encrypted full backup with restore (formats in [Docs/backup-format.md](Docs/backup-format.md))
+- Export for mRemoteNG: all connections or one folder, passwords only if you ask for them (under a master password), never private keys. Details in [Docs/mremoteng-export.md](Docs/mremoteng-export.md)
 - Data folder you can sync yourself (Syncthing, Nextcloud, iCloud) – the vault stays encrypted
 - Optional multi-device sync of the tree and the vault through a small hub you run yourself (`fernjo-hub`, HTTPS only, end-to-end encrypted; guide in [Docs/hub.md](Docs/hub.md), format in [Docs/sync-format.md](Docs/sync-format.md)); do not combine it with a file-sync tool on the same data folder
 - Quick connect: type `user@host[:port]` (or `rdp://user@host`) under the filter and open a session without saving a connection
@@ -61,7 +63,7 @@ Replace `vX.Y.Z` with the release's tag. A passing check proves that the file wa
 
 **macOS** (the flow below, from the quarantine flag through Open Anyway to the running app, was reported to work by the project owner on an Intel Mac (macOS 15) on 2026-11-18, so with the Intel image; no per-step details. The Apple Silicon image has not been started on a real Apple Silicon Mac). Open the `.dmg` and drag fernjo to Applications. The first start is blocked because the app is unsigned and not notarised: open System Settings, Privacy & Security, scroll to the message about fernjo and choose "Open Anyway". Alternatively remove the quarantine flag once: `xattr -dr com.apple.quarantine /Applications/fernjo.app`. Use the Apple Silicon image on M-series Macs and the Intel image otherwise; macOS 11 or newer.
 
-**Linux** (Wayland on recent GNOME and KDE is the target setup; Ubuntu 22.04 or newer). Debian and Ubuntu: `sudo apt install ./fernjo_<version>_amd64.deb`. AppImage: `chmod +x fernjo_<version>_amd64.AppImage` and run it; it needs FUSE 2, which is the package `libfuse2` on Ubuntu 22.04 and `libfuse2t64` on 24.04. The CI release build installs the `.deb` and extracts the AppImage (`--appimage-extract`); the AppImage was reported by the project owner to start and work on a CachyOS (Arch) laptop under Wayland on 2026-11-18, without extra environment variables (details not itemised; the desktop environment and the FUSE package were not stated). The `.deb` on a real Debian or Ubuntu desktop, other distributions, and the FUSE note (from documented behaviour) are not checked. The title bar icon needs a desktop entry: the `.deb` installs one; an AppImage has none until something integrates it, so fernjo offers to add one at its start (to `~/.local/share`, only if you agree; Gear Lever or AppImageLauncher do the same).
+**Linux** (Wayland on recent GNOME and KDE is the target setup; Ubuntu 22.04 or newer). Debian and Ubuntu: `sudo apt install ./fernjo_<version>_amd64.deb`. AppImage: `chmod +x fernjo_<version>_amd64.AppImage` and run it; it needs FUSE 2, which is the package `libfuse2` on Ubuntu 22.04 and `libfuse2t64` on 24.04. The CI release build installs the `.deb` and extracts the AppImage (`--appimage-extract`); the AppImage was reported by the project owner to start and work on a CachyOS (Arch) laptop under Wayland on 2026-11-18, without extra environment variables (details not itemised; the desktop environment and the FUSE package were not stated). The `.deb` on a real Debian or Ubuntu desktop, other distributions, and the FUSE note (from documented behaviour) are not checked. The title bar icon needs a desktop entry: the `.deb` installs one; an AppImage has none until something integrates it, so fernjo offers to add one at its start (to `~/.local/share`, only if you agree; Gear Lever or AppImageLauncher do the same). After "Add", the start menu and dock may show a blank icon until you log out and in again (seen on KDE Plasma 6.8.3 under Wayland).
 
 ### Updating
 
@@ -80,6 +82,19 @@ Double-click a connection (or press Enter on it) to open it as a tab; the contex
 - **Terminal:** xterm.js with search and clickable links; font family, size and scrollback are set in Settings (gear in the sidebar). A dropped connection keeps the screen, shows a struck lamp and a Reconnect button.
 - Secrets never leave the Rust side except for the explicit "reveal" in the vault.
 
+### Files
+
+On a connected SSH tab, the "Files" button at the end of the tab strip opens a panel with the server's files next to the terminal. It uses the tab's connection, so there is no second login. The server has to offer SFTP (OpenSSH does by default); plain SCP is not supported.
+
+- Upload with "Upload…" (files or a folder) or by dropping them onto the panel. Select entries and choose "Download", or double-click a file, then pick the folder to save to.
+- Nothing is overwritten without asking. The question takes no answer for a moment after it appears, so that keys you were typing do not answer it. Items that were skipped, renamed or could not be copied, and files replaced through a link, are listed with the transfer.
+- Downloaded files are not marked as coming from the internet (no Mark-of-the-Web, no quarantine attribute), so your system does not warn before opening them.
+- A small mark on the tab, and on the "Files" button while the panel is closed, shows that a transfer runs or waits for your answer.
+- Downloads never follow links on the server. Files are not resumed or synchronised, and times are not copied.
+- Deleting a folder deletes everything inside and cannot be undone.
+- A transfer that is cut off by a crash, a lost connection or a log out can leave a file ending in `.fernjo-part` behind. It is usually an incomplete copy you can delete (but see the next point).
+- On a server without the OpenSSH extension for atomic rename, replacing a file takes two steps, so a cut connection can leave the new file only under its `.fernjo-part` name. A file replaced on the server keeps its permissions (but never setuid, setgid or sticky), and its owner and group may change.
+
 ### Keyboard shortcuts
 
 Plain Ctrl+letter and Alt+letter always go to the shell. App shortcuts are Ctrl+Shift+letter on Windows and Linux and Cmd+letter on macOS (there, Ctrl+Shift+letter stays with the terminal).
@@ -94,11 +109,12 @@ Plain Ctrl+letter and Alt+letter always go to the shell. App shortcuts are Ctrl+
 | Search in the terminal | Ctrl+Shift+F | Cmd+F |
 | Copy selection (terminal) | Ctrl+Shift+C | Cmd+C |
 | Paste (terminal) | Ctrl+Shift+V | Cmd+V |
+| Show or hide files (SSH tab) | Ctrl+Shift+E | Cmd+E |
 | Remote desktop full screen (in and out) | Ctrl+Shift+F11 | Ctrl+Shift+F11 |
 | Select several connections (tree) | Ctrl+click | Cmd+click |
 | Select a range (tree) | Shift+click | Shift+click |
 
-Copy and paste only apply while the terminal has focus; elsewhere the page keeps its normal behaviour. In a remote desktop (RDP tab) only full screen and Ctrl+Tab belong to fernjo; every other key goes to the remote machine.
+Copy and paste only apply while the terminal has focus; elsewhere the page keeps its normal behaviour, except that F5 and Ctrl+R (Cmd+R on macOS) and a keyboard's Refresh key do not reload the app, which would end every session (in the file list F5 and Ctrl+R or Cmd+R refresh the folder). In a remote desktop (RDP tab) only full screen and Ctrl+Tab belong to fernjo; every other key goes to the remote machine.
 
 ## Setup
 

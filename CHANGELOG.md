@@ -6,6 +6,27 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versio
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-03
+
+A file panel for SSH tabs (milestone 16), export for mRemoteNG (milestone 15), a clearer menu question in the Linux AppImage (milestone 14.1) and a security check of all of it (milestone 17). The first release that an installed v0.4.0 can offer as an update.
+
+### Added
+
+- File panel for SSH tabs: "Files" (Ctrl+Shift+E, Cmd+E on macOS) shows the server's files next to the terminal. Browse, upload (button or drag and drop), download, rename, delete and create folders. Nothing is overwritten without asking. The server has to offer SFTP.
+- Export for mRemoteNG: all connections or one folder as a `confCons.xml` for mRemoteNG 1.76. Passwords are included only if you ask for them and set a master password of at least 12 characters (ä, é and ß work; € and most non-Latin characters do not). Private keys are never exported, and a report lists what could not be carried over.
+
+### Changed
+
+- Importing from mRemoteNG now keeps domains where no password is stored, and the resolution and colour depth of folders whose remote desktops inherit them.
+- Linux AppImage: the application menu question now says that the icon may appear only after you log out and in again.
+- Right-clicking an empty spot in the window no longer opens the web view's menu. Text fields and selected text keep theirs.
+
+### Fixed
+
+- Password-protected mRemoteNG files with letters such as ä, é or ß in the password now import.
+- F5, Ctrl+R (Cmd+R on macOS), a keyboard's Refresh key and the right-click "Reload" entry no longer reload the app, which ended every session. In a terminal or remote desktop, F5 and Ctrl+R still go to the other side.
+- Linux AppImage: a `%` in the file's path can no longer garble the application menu question or crash fernjo at start.
+
 ## [0.4.0] - 2026-11-28
 
 Automatic updates (M13) and the security check of the update path (M14). Install this version by hand. Where fernjo can update itself (not a `.deb` install, nor a copy in a folder it cannot write to), it is the last manual update.

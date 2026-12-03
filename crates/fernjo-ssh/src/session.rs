@@ -22,6 +22,7 @@ use crate::handler::{ClientHandler, PendingTrust, Rejection};
 use crate::interaction::{Interaction, KiPrompt, KiRound};
 use crate::known_hosts::KnownHosts;
 use crate::params::{ConnectParams, Credential};
+use crate::sftp::{self, SftpOpener};
 
 /// Entries the events channel holds before the session task blocks (backpressure towards the server).
 const EVENT_QUEUE: usize = 4;
@@ -57,6 +58,7 @@ pub struct Session {
     /// Closed when the session task ended, so a write that waits for the stalled connection (for
     /// SSH window or for room in russh's queue, neither of which a dead task ever frees) returns.
     alive: mpsc::Sender<()>,
+    sftp: SftpOpener,
 }
 
 pub(crate) fn client_config(keepalive_secs: u32) -> client::Config {
@@ -702,6 +704,8 @@ impl Session {
         let stop = Arc::new(Notify::new());
         let closed = Arc::new(AtomicBool::new(false));
         let (alive, alive_rx) = mpsc::channel(1);
+        let (sftp_opener, sftp_requests) =
+            sftp::requests(params.connect_timeout, Arc::clone(&closed));
         tokio::spawn(pump(
             Connection {
                 handle,
@@ -712,6 +716,7 @@ impl Session {
             tx,
             Arc::clone(&stop),
             Arc::clone(&closed),
+            sftp_requests,
         ));
         Ok((
             Session {
@@ -719,6 +724,7 @@ impl Session {
                 stop,
                 closed,
                 alive,
+                sftp: sftp_opener,
             },
             rx,
         ))
@@ -744,6 +750,11 @@ impl Session {
             sent = self.writer.window_change(cols, rows, 0, 0) => sent.map_err(|_| self.gone()),
             () = self.alive.closed() => Err(self.gone()),
         }
+    }
+
+    /// Opens SFTP on this session's connection, for as long as the session runs.
+    pub fn sftp_opener(&self) -> SftpOpener {
+        self.sftp.clone()
     }
 
     /// Ends the session; the events channel then yields `Closed(ClosedByUser)`.
@@ -819,15 +830,33 @@ impl<H: client::Handler> Connection<H> {
     }
 }
 
+/// Waits for the open that is under way, if there is one. The future stays where it is until it is
+/// done, so dropping this wait loses nothing.
+async fn finish<F: Future<Output = ()> + Unpin>(opening: &mut Option<F>) {
+    match opening {
+        Some(open) => {
+            open.await;
+            *opening = None;
+        }
+        None => std::future::pending().await,
+    }
+}
+
+/// Owns the connection: reads the shell channel until the session ends, and opens the channels
+/// SFTP asks for next to it. Never waits for an open alone, which would deadlock as soon as shell
+/// output waits (russh delivers it from the same task that confirms the new channel).
 async fn pump<H: client::Handler>(
     connection: Connection<H>,
     mut reader: russh::ChannelReadHalf,
     tx: mpsc::Sender<SessionEvent>,
     stop: Arc<Notify>,
     closed: Arc<AtomicBool>,
+    mut sftp_requests: sftp::OpenRequests,
 ) {
     let mut exit: Option<u32> = None;
     let mut exited = false;
+    // The one channel open under way.
+    let mut opening = None;
     // `None`: nobody listens any more, so there is nobody to tell.
     let reason = loop {
         let msg = tokio::select! {
@@ -836,6 +865,13 @@ async fn pump<H: client::Handler>(
             // The receiver was dropped (the app aborts the task that reads it when a tab closes):
             // end the connection now, not only when the next output finds nobody to take it.
             () = tx.closed() => break None,
+            // Both come before the shell channel, which a flood keeps ready all the time.
+            () = finish(&mut opening) => continue,
+            Some(answer) = sftp_requests.queue.recv(), if opening.is_none() => {
+                let open = sftp::serve(&connection.handle, answer, sftp_requests.limit);
+                opening = Some(Box::pin(open));
+                continue;
+            }
             msg = reader.wait() => msg,
         };
         let data = match msg {
@@ -861,6 +897,10 @@ async fn pump<H: client::Handler>(
         }
     };
     closed.store(true, Ordering::SeqCst);
+    // Before the connection is torn down: the SFTP pipes let go of their channels, which russh's
+    // session loop may be parked on, and nobody waits for a channel any more.
+    sftp_requests.end();
+    drop(opening);
     // Release russh's channel first: its session loop may be parked on a full channel.
     drop(reader);
     connection.end().await;

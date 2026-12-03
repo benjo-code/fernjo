@@ -1,6 +1,7 @@
 // View state of the import, restore and export dialogs. Everything is decided in Rust: this
 // store only walks the steps Rust's answers imply and never validates a file or a secret. A
-// secret (mRemoteNG key, backup password) is handed to the api and not stored.
+// secret (mRemoteNG key, backup password, master password of an export) is handed to the api
+// and not stored.
 import { toApiError } from "./api";
 import type {
   Api,
@@ -9,13 +10,14 @@ import type {
   ExportInfo,
   ImportKind,
   ImportPreview,
+  MremotengExport,
   Snapshot,
 } from "./types";
 
 /**
  * - `key`: the file needs a key or password (also after a wrong one: `error` says so).
  * - `vault`: applying needs the vault; the dialog unlocks or creates it, then calls `apply` again.
- * - `done`: `result` holds an import or restore, `exportResult` an export.
+ * - `done`: `result` holds an import or restore, `exportResult` or `mremotengResult` an export.
  * - `error`: a final error; the plan may be gone, `reset()` returns to `idle`.
  */
 export type ImportStep = "idle" | "key" | "preview" | "vault" | "applying" | "done" | "error";
@@ -30,6 +32,7 @@ export class ImportStore {
   preview = $state<ImportPreview | null>(null);
   result = $state<ApplyResult | null>(null);
   exportResult = $state<ExportInfo | null>(null);
+  mremotengResult = $state<MremotengExport | null>(null);
   error = $state<ApiError | null>(null);
 
   #api: Api;
@@ -139,11 +142,25 @@ export class ImportStore {
 
   /** `null` from the save dialog (cancelled) leaves the store idle. */
   async exportConnections(): Promise<void> {
-    await this.#export(() => this.#api.exportConnections());
+    await this.#export(
+      () => this.#api.exportConnections(),
+      (info) => (this.exportResult = info),
+    );
   }
 
   async exportBackup(password: string): Promise<void> {
-    await this.#export(() => this.#api.exportBackup(password));
+    await this.#export(
+      () => this.#api.exportBackup(password),
+      (info) => (this.exportResult = info),
+    );
+  }
+
+  /** `folderId` `null` exports everything; a password exports the stored passwords with it. */
+  async exportMremoteng(folderId: string | null, password: string | null): Promise<void> {
+    await this.#export(
+      () => this.#api.exportMremoteng(folderId, password),
+      (written) => (this.mremotengResult = written),
+    );
   }
 
   /** Back to `idle`, forgets everything shown and drops results of calls still in flight. */
@@ -160,6 +177,7 @@ export class ImportStore {
     this.preview = null;
     this.result = null;
     this.exportResult = null;
+    this.mremotengResult = null;
     this.error = null;
   }
 
@@ -210,15 +228,15 @@ export class ImportStore {
    * `vault` or `applying` the call is ignored, so a pending import is never hidden without
    * `importCancel`.
    */
-  async #export(run: () => Promise<ExportInfo | null>): Promise<void> {
+  async #export<T>(run: () => Promise<T | null>, keep: (written: T) => void): Promise<void> {
     if (this.#busy || ["key", "preview", "vault", "applying"].includes(this.step)) return;
     this.reset();
     const gen = this.#generation;
     this.#busy = true;
     try {
-      const info = await run();
-      if (gen !== this.#generation || info === null) return;
-      this.exportResult = info;
+      const written = await run();
+      if (gen !== this.#generation || written === null) return;
+      keep(written);
       this.step = "done";
     } catch (e) {
       if (gen === this.#generation) this.#fail(toApiError(e));
