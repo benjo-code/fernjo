@@ -1281,7 +1281,7 @@ Date 2026-11-30. Branch `feature/m17-security-gate-v0.5.0`, pull request #80 to 
 
 | Gap | Disposition |
 |---|---|
-| The update of an installed, released v0.4.0 with the real feed, the real key and GitHub | Never run. The rehearsal (rebuilt versions, test key, local feed) passed on all three platforms. Part of the v0.5.0 release acceptance; a platform that fails there cannot be repaired by an update |
+| The update of an installed, released v0.4.0 with the real feed, the real key and GitHub | Ran with v0.5.0 on 2026-12-03 (owner report "everything is fine on the platforms", without details; see "v0.5.0 result"). Before that: never run; the rehearsal (rebuilt versions, test key, local feed) passed on all three platforms |
 | The updater of v0.5.0 itself: its install step now waits up to 2 s for file transfers (M16) | Tested (`the_install_waits_for_transfers_and_refuses_a_close_meanwhile`); the rehearsal ran the updater of v0.4.0, so this step first runs when v0.5.0 updates itself |
 | The owner checks of 2026-11-30 (update run, file panel on macOS and Linux, forged drop) | Owner reports without log lines, hashes or results per step; not independently verified |
 | A real keyboard's Refresh key (row 151) | Unverified: held back in tests and for a posted key on Windows |
@@ -1321,7 +1321,7 @@ Date 2026-11-30. Branch `feature/m17-security-gate-v0.5.0`, pull request #80 to 
 
 ## v0.5.0 result
 
-Date 2026-12-03. Branch `release/v0.5.0` from `dev` (`dded1e7`); plan `Docs/superpowers/plans/2026-12-03-release-v0.5.0.md` (no design document of its own: the requirements are "v0.5.0 readiness" above, `CLAUDE.md` "Releases" and the release entry in `Docs/roadmap.json`). The commands ran on the planning commit `9660f3f` plus the release edits: version `0.5.0` in `Cargo.toml` (with the nine fernjo packages in `Cargo.lock`), `package.json` and both hub deploy files, `[0.5.0]` in `CHANGELOG.md`, the status and the "not part of v0.4.0" notes in `README.md` and `SECURITY.md`, the hub tag in `Docs/hub.md`, and release `0.5.0` done in the roadmap. This section is written before the release and records what was run; the signing, the publication and the update from an installed v0.4.0 are **not yet run**.
+Date 2026-12-03. Branch `release/v0.5.0` from `dev` (`dded1e7`); plan `Docs/superpowers/plans/2026-12-03-release-v0.5.0.md` (no design document of its own: the requirements are "v0.5.0 readiness" above, `CLAUDE.md` "Releases" and the release entry in `Docs/roadmap.json`). The commands ran on the planning commit `9660f3f` plus the release edits: version `0.5.0` in `Cargo.toml` (with the nine fernjo packages in `Cargo.lock`), `package.json` and both hub deploy files, `[0.5.0]` in `CHANGELOG.md`, the status and the "not part of v0.4.0" notes in `README.md` and `SECURITY.md`, the hub tag in `Docs/hub.md`, and release `0.5.0` done in the roadmap. The gate commands below ran before the release; the "Release run" section after the verdict table records what happened when it was tagged, signed, published and updated to.
 
 | Command | Where | Result |
 |---|---|---|
@@ -1351,8 +1351,24 @@ Not run here: the RDP tests that need a host (they skip without `FERNJO_TEST_RDP
 |---|---|
 | Gate commands | Go: all green, test counts equal to the readiness run |
 | Delta since the readiness evidence | Go: documents, version files, deploy files and one test helper |
-| Signing, publication, assets, attestations, hub image | Not yet run |
-| Update of an installed, released v0.4.0 (real feed, real key, GitHub) | Not yet run: owner check after publishing |
+| Signing, publication, assets, attestations, hub image | Go: see "Release run" below |
+| Update of an installed, released v0.4.0 (real feed, real key, GitHub) | Passed on the owner's report, without details: see "Release run" below |
+
+### Release run
+
+Pull request #82 (`release/v0.5.0` to `main`, dry run of the release workflow: run 47107128444) was merged with a merge commit, `9d5c02c`. Tag `v0.5.0` points at that commit, and the draft release was created right after the push. Release run `47112964020` (2026-12-03) ended `success`; the owner approved the `release-signing` deployment. The release was published with 13 assets. Pull request #83 merged `main` back into `dev` (merge commit `6c46f1c`).
+
+| Check | Result |
+|---|---|
+| Assets | 13 files: the five installers, the two macOS `.app.tar.gz` archives, the four `.sig` files, `latest.json` and `SHA256SUMS` |
+| SHA-256 | 12 of 12 downloaded files match `SHA256SUMS` |
+| `latest.json` | The published file is identical to the one the workflow wrote, and the real feed URL answers 200 |
+| Update signatures | The four `.sig` files verify against the shipped public key with `verify_update_signature`; a control with a changed byte fails |
+| Build provenance | `gh attestation verify` passed on 12 of 12 attested files with `--repo`, `--signer-workflow` and `--source-ref refs/tags/v0.5.0`; a control with a wrong source ref fails |
+| Hub image | `ghcr.io/benjo-code/fernjo-hub` `0.5.0`, `0.5` and `latest` share one digest (amd64 and arm64), attested; `tools/smoke-hub-image.sh` passed against the pulled image |
+| Update from an installed, released v0.4.0 | Owner, 2026-12-03: "everything is fine on the platforms". Not itemised: the owner did not report per platform, did not report the three file hashes (`connections.json`, `vault.fernjo`, `settings.json`) and did not report the `.deb` and read-only AppImage cases, which the owner had already deferred. Not independently verified |
+
+The first real update therefore ran on the owner's machines with the real feed, the real key and GitHub. What the report does not show stays open: the hash comparison, the `.deb` and read-only AppImage cases and the look in light and dark. The install step of v0.5.0 itself (its wait of up to 2 s for file transfers, M16) first runs when v0.5.0 updates to a later release, because this update ran with the updater of v0.4.0.
 
 ## v0.1.0 security review
 
