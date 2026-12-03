@@ -957,7 +957,8 @@
     {
       "version": "0.5.0",
       "title": "mRemoteNG export and file transfer",
-      "status": "open",
+      "status": "done",
+      "date": "2026-12-03",
       "afterMilestone": "17",
       "covers": ["14.1","15","16","17"],
       "intro": "Export to the mRemoteNG format (M15), an SFTP file browser (M16) and a note in the Linux AppImage's menu dialog about when its icon appears (M14.1), after a security check of everything new (M17). The first release that v0.4.0 can offer as an update.",

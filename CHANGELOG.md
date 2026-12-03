@@ -6,7 +6,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versio
 
 ## [Unreleased]
 
-A file panel for SSH tabs (milestone 16), export for mRemoteNG (milestone 15), a clearer menu question in the Linux AppImage (milestone 14.1) and a security check of all of it (milestone 17).
+## [0.5.0] - 2026-12-03
+
+A file panel for SSH tabs (milestone 16), export for mRemoteNG (milestone 15), a clearer menu question in the Linux AppImage (milestone 14.1) and a security check of all of it (milestone 17). The first release that an installed v0.4.0 can offer as an update.
 
 ### Added
 

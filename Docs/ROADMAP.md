@@ -48,7 +48,7 @@ Overall roadmap for the project. Every milestone is sized so that it can be comp
 | 15 | Export to mRemoteNG format | 1 – fernjo app | ✅ done | [Plan](superpowers/plans/2026-11-28-milestone-15-mremoteng-export.md) | 2026-11-28 |
 | 16 | SFTP file browser | 1 – fernjo app | ✅ done | [Plan](superpowers/plans/2026-11-28-milestone-16-sftp.md) | 2026-11-29 |
 | 17 | Security check and release readiness for v0.5.0 | 1 – fernjo app | ✅ done | [Plan](superpowers/plans/2026-11-30-milestone-17-security-gate.md) | 2026-11-30 |
-| – | **Release `v0.5.0`** – mRemoteNG export and file transfer (M14.1 to M17) | – | ⬜ open | – | – |
+| – | **Release `v0.5.0`** – mRemoteNG export and file transfer (M14.1 to M17) | – | ✅ done | – | 2026-12-03 |
 | 18 | Split panes and broadcast input | 1 – fernjo app | ⬜ open | – | – |
 | 19 | Local shell tabs | 1 – fernjo app | ⬜ open | – | – |
 | 20 | Hardening follow-ups | 1 – fernjo app | ⬜ open | – | – |
